@@ -1,0 +1,13 @@
+# Architecture
+
+The ARM firmware retains Emu68's 68k execution and PiStorm bus interface. The PPC translator and execution loop implement PowerPC 603e system mode: privileged state, exceptions, BAT/hashed page translation and guest memory access. The Blizzard PPC board model coordinates the two processors, interrupt state, accelerator RAM, reset and MapROM. The original minimal minirom supplies early board/memory registration; it contains no vendor flash image.
+
+The RTG board exposes a guest register interface and framebuffer backed by pages of guest memory. `AmigaPPCRTG.card` implements the OS4 Picasso96 side. The Warp3D library driver turns API calls into a bounded command stream. The firmware consumes it through either a software rasterizer or a Pi 4 V3D backend, with texture residency, command lists and preassembled shaders. The V3D worker runs on the housekeeper core; measured results include both PPC and 68k applications through OS4's normal interfaces.
+
+The SD board port validates guest mappings and transfers sectors through the Pi SD controller. Its OS4 device queues requests, signals completion and uses a bounce buffer for Chip RAM, which sits behind the Amiga bus. The type 0x76 MBR partition is exposed as an Amiga disk containing an RDB.
+
+One SANA-II device moves Ethernet frames through the network board port. ARM-side WiFiPi-derived bus/chip code and our control layer handle Wi-Fi. Our GENET implementation handles wired Ethernet. The boot configuration selects a backend. Release builds load wireless firmware from the AP603WF1 container after the 1 MiB ROM in the initramfs. The existing device-tree initrd range is copied to aligned safe storage; the parser checks lengths, names and SHA-256 before exposing in-place firmware/CLM pointers. This allocation remains live for the network subsystem. NVRAM text is packed into a separate runtime buffer as required by the chip. Absent or invalid data leaves Wi-Fi off, without changing wired Ethernet. Embedding the files at build time remains possible for private builds. See [FIRMWARE.md](FIRMWARE.md).
+
+HDMI audio uses the Pi's HDMI0 sample path and DMA4 channel 12, with a polled fallback and recovery. A listen-only Paula model observes CPU bus writes, snapshots Chip RAM when enabled, models channels and filtering, and generates PCM. It does not replace physical Paula or intercept all custom-chip DMA. V3D work yields when necessary to maintain audio buffering. Autostart is gated on bus/display readiness.
+
+The remote console is a small UDP service on port 6868, providing logs, state, memory diagnostics and controls. It has no authentication. The Python client uses system netcat; see [CONSOLE.md](CONSOLE.md).

@@ -1,0 +1,110 @@
+# Installation
+
+Build or obtain the artifacts listed in [BUILD.md](BUILD.md). Keep your existing working card and use a spare card for initial testing.
+
+## Inputs
+
+- Your AmigaOS 4.1 Final Edition Classic ISO, including its System tree, Installation-Files, FastFileSystem, KickLayout-A1200, diskboot.config and RTG monitor/icon.
+- Optional official Hyperion Final Edition Update 1, Update 2 53.14 and Update 3 53.34 LHA archives you own. These are not included or downloaded by AmiPi603.
+- Your 512 KiB Kickstart 3.x dump. The tested board used Kickstart 3.1.
+- An `artifacts` directory containing `AmiPi603.img`, `minirom.bin`, `emu68.dtbo`, `AmigaPPCRTG.card`, `W3D_AmigaPPC.library`, `amigappc-sd.device`, `amigappc-net.device` and `wifistatus`.
+- Internet access for the pinned official Raspberry Pi boot and Cypress Wi-Fi files (about 3.3 MB), or an offline folder prepared as below. These files are not redistributed by AmiPi603; the builder fetches them on your machine.
+
+## Windows
+
+Install Python 3.11 or 3.12 and open PowerShell in the extracted source directory:
+
+```powershell
+py -3.12 -m pip install -r tools/mkcard/requirements.txt
+py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts artifacts --output "AmiPi603.img" --install-mb 2048
+```
+
+Use `python3` on macOS/Linux. The builder downloads each required file from its official repository (`raspberrypi/firmware`, `RPi-Distro/firmware-nonfree`) at the exact revision recorded in `tools/mkcard/firmware-pins.json` and checks its SHA-256; no branch names and no unchecked fallback are used. The pinned files are the ones the reference A1200 runs with. Allow free space for the ISO extraction and several copies of the final image.
+
+The card boots directly into an installed AmigaOS 4.1 system. **Do not run the OS4 installer on this card.**
+
+The image builder does not open physical drives, invoke a shell or mount filesystems, and needs no root privileges. It refuses to overwrite an existing output. `--system-mb` defaults to 2048 (`--live-mb` remains an alias); `--install-mb 2048` adds an empty 2048 MiB DH1 Work. The ISO reader supports ISO9660 with Rock Ridge or Joliet and rejects unsupported links, relocation, interleaving and multi-extent files. The owned Classic ISO is exercised by the optional local test. Native Windows execution remains an acceptance test.
+
+## Optional official OS4 updates
+
+Repeat `--update FILE.lha` in installation order. For example, on Windows:
+
+```powershell
+py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts artifacts --output "AmiPi603-updated.img" --update "AmigaOS4.1FinalEditionUpdate1.lha" --update "AmigaOS4.1FinalEditionUpdate2-53.14.lha" --update "AmigaOS4.1FinalEditionUpdate3-53.34.lha"
+```
+
+Read and accept the terms accompanying your owned updates before using them. The builder applies each archive to the temporary installed volume root as a Classic Blizzard PPC installation. It never runs the supplied installer or scripts. Our drivers, monitor, network configuration, Warp3D selection and SD KickLayout/diskboot entries are applied **after all updates**. The resulting DH0 contains the installed, updated system at its root; input media and archives are unchanged. Without `--update`, the card contains the installed FE CD system without official updates.
+
+Only these reviewed revisions are accepted, by whole-archive SHA-256 (filenames may differ):
+
+| Update | Archive SHA-256 |
+| --- | --- |
+| 1 | `30674350d8cd4bff2d1d205369cc20345eb4d3450cb90231326c27159ec93396` |
+| 2, 53.14 | `7d9ebb5e9c6e5ae6f28b260c3ad03a4128d927bd9fec15f4ae6e751d55484365` |
+| 3, 53.34 | `12c4cdba16e2c3caf692f84d690d83765e8a27f2af022038b9a5892c6d1ce818` |
+
+Every update copies Workbench and WorkbenchClassic to the system directory and Kickstart and KickstartClassic into its Kickstart directory. SDK and other machine packages are omitted. Top-level installer catalogs and user-interface resources are not system packages; locale catalogs inside selected packages are copied normally.
+
+| Update | Additional Classic operations |
+| --- | --- |
+| 1 | Copy Preinstall Python modules first. Install MUI2016R1 only if muimaster.library is absent or below 21.1. Repair shared-library aliases, rename the underscored Installation Utility and Media Toolbox files when present, remove Utilities/CatComp, and append mounter.library to each existing Classic KickLayout if missing. |
+| 2 | Require version.library 53.15 or newer. Copy Preinstall; back up Startup-Sequence and each existing generic/Classic KickLayout with `-preUpd2`. The Classic package replaces Startup-Sequence; **Classic KickLayouts are not edited or replaced by this update**. Install MUI2020R3 below 21.200 (or if absent), repair zlib/png aliases and the same underscored names, and remove CatComp. |
+| 3 | Require version.library 53.18 or newer (Update 2 with its hotfix). Install MUI5 below 21.210 (or if absent). Remove the three zlib aliases plus libz.so.1.2.3 and libz.so.1.2.11, recreate the aliases for libz.so.1.2.13, and copy ChangeLog.guide and its icon to the system root. |
+
+The MUI thresholds above follow the reviewed installers, not the bundled library versions: Update 2 contains 21.210 and Update 3 contains 21.227. Consequently Update 3 normally retains the MUI installed by Update 2. The installers impose no upper version.library bound; the tool does not invent one or sort the supplied updates. Supply them in the intended order to avoid downgrading files.
+
+Shared-library soft links are represented by byte-identical **real copies**, supported by the image writer on all host platforms. This uses extra space and lacks link identity: replacing a target manually later will not refresh those copies. Update 1 also creates copies for the bzip2, fontconfig and harfbuzz aliases. Existing image-writer limitations remain: content is preserved, but Amiga protection bits, file comments and original timestamps are not reproduced. The comparison manifest checks paths, sizes and content hashes only.
+
+LHA decompression is implemented in pure Python (lh0/lh5/lh6/lh7); no 7z, native extension or new pip dependency is needed for card creation. Unknown archive revisions, missing prerequisites, unreadable version tags, corrupt archives and unsupported extraction features stop the build before a final image is created. GUI-only actions, temporary running-system assigns and reboot requests have no persistent offline equivalent and are intentionally not run. No Classic package step requires executing Amiga code on the host.
+
+Host checks: `python -B -m unittest discover -s tests/mkcard -v`. The optional local archive test compares every extracted file against 7z when the three owned archives and 7z are available; set `AMIPI603_OS4_ARCHIVES` to their folder. It skips otherwise. Tests contain only synthetic fixtures. Hardware boot and Windows execution still require acceptance testing.
+
+## Offline use
+
+On a machine with Internet access, fill a folder once:
+
+```powershell
+py -3.12 tools/mkcard/firmware_fetch.py --cache-dir firmware-cache
+```
+
+Copy the folder to the offline machine and add `--firmware-dir firmware-cache --offline` to the card command. Each file in the folder is used only if its SHA-256 matches the pin. Without `--offline`, `--firmware-dir` works as a reusable cache that is filled on the first run. See [FIRMWARE.md](FIRMWARE.md) for the pins.
+
+## Image contents
+
+The MBR has a 126 MiB FAT32 boot partition starting at 1 MiB and a type 0x76 Amiga partition starting at 128 MiB. The Amiga area contains an RDB, ISO-supplied FastFileSystem, bootable DOS7 DH0 **System** (priority 5), and optional empty DOS7 DH1 **Work**. The official installer leaves naming to its interactive Format step; this tool chooses `System`. Eight cylinders (2 MiB) are reserved for RDB structures and the filesystem within the requested system area. RDB metadata is ordered as Media Toolbox expects: RDSK, all PART blocks, FSHD, then LSEG blocks. Reordering changes only block locations, their pointers, HighRDSKBlock and checksums; geometry, flags, partition environments and filesystem payload are retained.
+
+DH0 has `C/`, `Devs/`, `Libs/`, `Kickstart/`, `Prefs/`, `S/`, `Storage/`, `Utilities/`, `MUI/`, `SObjs/` and the normal OS `System/` utilities drawer at the volume root. There is no enclosing Live `System/` directory, no CD root installer or Installation-Files/Installation-Support tree, and no first-boot post-install wizard.
+
+The builder copies the CD system to the root, installs the target-volume Startup-Sequence and User-Startup, disk icon and RTG desktop defaults, clears the CD's active monitors and retains Storage/Monitors. It configures the A1200 layout with IDEFIX and CyberStorm SCSI disabled, BootVGA enabled, and the floppy workaround disabled (working DF0 assumed). Base-page and GREX options remain at their installer defaults. It completes the shared-library aliases as real copies and removes the Post-Install entry from the supplied WBStartup preferences. Transient CDPostInstall files and the optional InstallExtras launcher are omitted. Fonts remain as supplied by the disc; OS font-index regeneration is not simulated. Locale and input settings stay at the disc's defaults and can be changed in the OS4 Preferences. On the first boot the startup script opens Workbench on the HDMI (RTG) screen at 1024×768, 16 bit, and saves that choice; change it later in Prefs/ScreenMode.
+
+Official updates are then applied in the supplied order. Our SD module and diskboot entries, RTG card and monitor, Warp3D driver/selection, network device/configuration and wifistatus are applied last. The only active monitor installed by the builder is AmigaPPCRTG. A hardware boot of this installed layout is still required; the earlier successful Live-card boot does not validate this changed layout.
+
+FAT contains Pi 4 `start4.elf`, `fixup4.dat`, `bcm2711-rpi-4-b.dtb`, `overlays/disable-bt.dtbo`, `LICENCE.broadcom`, `COPYING.linux`, our image and overlay, the three unchanged Wi-Fi files and the complete source `debian/copyright` as `CYPRESS-COPYRIGHT.txt`. A SHA256SUMS.json receipt records selected file digests. Pi 4 EEPROM boot does not require the older Pi bootcode.bin path.
+
+`rom-bppc.bin` begins with your Kickstart and our minirom padded to 512 KiB each, followed by the AP603WF1 container. Its first 1 MiB is byte-identical to the combined ROM without Wi-Fi. The container adds names, lengths and SHA-256 plus zero padding; it never edits payload bytes. Do not redistribute generated ROMs or card images containing your licensed system material.
+
+## Boot choices
+
+`config.txt` is the configuration the reference A1200 runs with:
+
+```
+kernel=AmiPi603.img
+initramfs rom-bppc.bin
+arm_64bit=1
+disable_splash=1
+avoid_warnings=1
+gpu_mem=32
+enable_uart=1
+dtoverlay=disable-bt
+dtoverlay=emu68,ethernet,ppc_enable,blizzard_ppc,int2_gate,ppc_tb_mul=12
+```
+
+`--network wifi` leaves out `ethernet`; `--console` adds `rc` (the remote console has no authentication: use it only on a trusted network). The OS4 network device exposes one selected backend, not two simultaneous interfaces.
+
+For Wi-Fi, add `dtparam=wifi_ssid=` followed by your network name and `dtparam=wifi_psk=` followed by your passphrase to config.txt, after the `dtoverlay=emu68` line. Credentials are not accepted on the builder command line or recorded in its receipts. A missing or invalid Wi-Fi container reports `firmware missing` and leaves Wi-Fi off; wired Ethernet does not need it.
+
+The release firmware starts the Paula copy on HDMI by itself once OS4 and its RTG display are up. The Paula clock (NTSC or PAL) is chosen when the firmware is built; see [BUILD.md](BUILD.md).
+
+## Write and boot
+
+Use Raspberry Pi Imager's custom-image option or balenaEtcher, select the spare SD card and complete its write/verify step. Boot the A1200 directly into the installed system and verify RTG, SD, network and Paula audio. **Do not run the OS4 installer on DH0 or DH1.** DH1, when requested, is an empty Work data volume. Keep the existing working card until hardware acceptance is complete.

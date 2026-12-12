@@ -1,0 +1,63 @@
+# AmiPi603
+
+AmiPi603 runs AmigaOS 4.1 Final Edition (Classic) on an Amiga 1200 with a PiStorm32-lite and Raspberry Pi 4. Its Emu68-based firmware emulates a Blizzard PPC accelerator with a PowerPC 603e in system mode, including an MMU, and supplies native OS4 graphics, storage and network drivers. This is a separate project from Emu68.
+
+## Why this project exists
+
+AmiPi603 started from a simple wish: to run AmigaOS 4.1 on my own Amiga 1200 with a PiStorm card. I did not want to invest in PowerPC accelerator cards, which have become hard to find. What turned the idea into a full project was my fascination with how ingenious Emu68 and the PiStorm are — the idea that a Raspberry Pi sitting in the CPU socket can become the processor of a classic Amiga.
+
+## What is included
+
+| Product | Source | Purpose |
+|---|---|---|
+| AmiPi603 firmware | `firmware/src/PPC_MMU.cpp`, `PPC_*.cpp` | PowerPC 603e system emulation, MMU, exceptions and execution alongside the 68k core. |
+| Blizzard PPC board | `firmware/src/boards/blizzardppc.c` | Board registers, reset, interrupts, memory and MapROM. |
+| Replacement minirom | `firmware/minirom/minirom.S` | Original minimal board startup firmware; no original Blizzard flash image. |
+| RTG board | `firmware/src/boards/rtg.c` | HDMI framebuffer and 2D operations. |
+| AmigaPPCRTG.card | `drivers/rtg/card.c` | Native OS4 Picasso96 graphics driver. |
+| W3D_AmigaPPC.library | `drivers/warp3d/driver.c` | Native Warp3D driver, with command encoding in `enc.c`. |
+| V3D and software 3D | `firmware/src/boards/rtg3d*.c`, `firmware/src/raspi/v3d*.c` | GPU backend and software rasterizer. |
+| HDMI audio / Paula copy | `firmware/src/raspi/hdmi_audio*.c`, `paula_*.c` | HDMI audio and a listen-only model of Paula writes; the physical Paula remains active. |
+| SD port | `firmware/src/boards/sdcard.c` | Host SD controller and guest block port. |
+| amigappc-sd.device | `drivers/sd/os4_device.c` | Native OS4 SD device, including a Chip RAM bounce buffer. |
+| Network ports | `firmware/src/wifi/`, `firmware/src/raspi/genet.c`, `firmware/src/boards/wifi_port.c` | Pi Wi-Fi and wired Ethernet backend, selected at boot. |
+| amigappc-net.device | `drivers/net/os4_wifi.c` | One native SANA-II device for the selected network port. |
+| wifistatus | `drivers/net/wifistatus.c` | Read wireless status and request scan/refresh operations. |
+| Remote console | `firmware/src/raspi/rc.c`, `tools/amipi603-console.py` | UDP diagnostics and control. |
+| Card image builder | `tools/mkcard/amipi603-mkcard.py` | Build an SD image from your own ISO and Kickstart. |
+| Tests and toolbox | `tests/`, `docker/Dockerfile` | Host checks, hardware probes and cross-build environment. |
+
+## Requirements
+
+Amiga 1200, PiStorm32-lite, Raspberry Pi 4, Kickstart 3.x, and your own AmigaOS 4.1 Final Edition Classic installation media. Optionally, supply official Hyperion Final Edition update archives you own (Update 1, Update 2 53.14 and Update 3 53.34). The image builder currently expects a 512 KiB Kickstart dump (the tested setup used 3.1). OS4, its SDK, Kickstart, original accelerator firmware and commercial software are not included. Compiled release artifacts are required. The card builder downloads checksum-pinned Pi boot and Cypress Wi-Fi firmware on your machine, or reads the same verified files from an offline folder. These third-party firmware files are not included in our release archives. This source export does not contain a ready-to-write card image.
+
+## Installation
+
+Download the release artifacts for your Amiga (`AmiPi603-0.1.0-ntsc.zip` or `AmiPi603-0.1.0-pal.zip`: they differ only in the Paula clock used for the HDMI audio copy; the NTSC build is tested on the reference A1200, the PAL build has been booted there but not yet tested on a PAL Amiga), then follow [INSTALL.md](docs/INSTALL.md). The image builder creates an installed system on DH0, applies optional owned updates, then adds AmiPi603 drivers. It boots directly into AmigaOS 4.1; do not run the OS4 installer on the card. Optional DH1 is an empty Work volume. On Windows, install Python 3.11 or 3.12 and use the Python launcher:
+
+```powershell
+py -3.12 -m pip install -r tools/mkcard/requirements.txt
+py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts artifacts --output "AmiPi603.img" --install-mb 2048
+```
+
+Write the resulting image with Raspberry Pi Imager or balenaEtcher. Building an image file needs no administrator privileges. Writing a physical card is a separate step.
+
+## Status
+
+Development hardware results include Warp3D `w3dtest` **157/157**, GLQuake OS4 **35.3 fps**, and a locally corrected BlitzQuake 68k build **23.9 fps** at 640×480, 16-bit, without sound. The corrected third-party game is not distributed. SD reads into Chip RAM reached **1.75 MB/s** in a 419,460-byte transfer. Paula audio over the Pi's HDMI output was confirmed by ear, including automatic restart across an RTG mode change.
+
+These are individual runs on one machine, with build and session differences; they are not general performance guarantees. See the dated [results and qualifications](docs/STATUS.md).
+
+## Known limitations
+
+Hardware validation covers one A1200/PiStorm32-lite/Pi 4 setup. Other models are not claimed. Paula copying cannot observe all custom-chip DMA writes to Chip RAM; it is not a cycle-exact audio capture. The 3D backends share some global resources and have rendering limits. Wi-Fi uses verified chip firmware appended after the ROM in the user-generated initramfs; the release image contains no embedded Wi-Fi blobs. The remote console is unauthenticated and is intended for a trusted network. Not yet verified: joining a Wi-Fi network with the release firmware, the PAL build on a PAL Amiga, and running the card builder on Windows. See the [release notes](docs/RELEASE.md).
+
+## Credits
+
+[Emu68](https://github.com/michalsc/Emu68) by Michal Schulz and its contributors; [PiStorm](https://github.com/captain-amygdala/pistorm), including Claude Schwarz; and the [PiStorm32-lite hardware project](https://github.com/PiStorm/pistorm32-lite-hardware). Full Emu68 credits are preserved in [AUTHORS](firmware/AUTHORS). Thanks also to the WiFiPi.device, Mesa, Raspberry Pi and other dependency authors identified in [NOTICE](NOTICE).
+
+## Licence
+
+Our code is MPL-2.0; see [LICENSE](LICENSE). Third-party code retains its own notices and terms, described in [NOTICE](NOTICE). AmiPi603 problems belong in the [AmiPi603 repository](https://github.com/itk80/AmiPi603), not upstream Emu68.
+
+Parts of this project were developed with the help of AI coding assistants.

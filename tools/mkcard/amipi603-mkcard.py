@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Build an AmiPi603 SD image from your own AmigaOS 4.1 ISO and the release artifacts."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import sys
+import tempfile
+import tarfile
+import firmware_fetch
+import os4_updates
+import os4_install
+import rdb_order
+import wifi_container
+from iso9660 import ISO
+
+MIB = 1024 * 1024
+BOOT_START = 2048
+AMIGA_START = 128 * 2048
+BOOT_SECTORS = 126 * 2048
+BOOT_FILES = tuple(firmware_fetch.PINS['boot'])
+DRIVERS = {
+    'amigappc-sd.device': 'Kickstart/amigappc-sd.device',
+    'AmigaPPCRTG.card': 'Libs/Picasso96/AmigaPPCRTG.card',
+    'W3D_AmigaPPC.library': 'Libs/Warp3D/HWDrivers/W3D_AmigaPPC.library',
+    'amigappc-net.device': 'Devs/Networks/amigappc-net.device',
+    'wifistatus': 'C/wifistatus',
+}
+
+
+def find(base, relative):
+    """Resolve existing ISO names case-insensitively without changing their case."""
+    for component in relative.split('/'):
+        matches = [p for p in base.iterdir() if p.name.casefold() == component.casefold()]
+        if len(matches) != 1:
+            raise ValueError('required ISO path missing or ambiguous: ' + relative)
+        base = matches[0]
+    return base
+
+
+def directory(base, relative):
+    for component in relative.split('/'):
+        matches = [p for p in base.iterdir() if p.name.casefold() == component.casefold()]
+        if len(matches) > 1:
+            raise ValueError('ambiguous directory: ' + relative)
+        base = matches[0] if matches else base / component
+        base.mkdir(exist_ok=True)
+    return base
+
+
+def host_path(path):
+    # Extended Windows paths preserve Amiga names such as AUX in the temporary tree.
+    value = str(path.resolve())
+    if os.name == 'nt' and not value.startswith('\\\\?\\'):
+        if value.startswith('\\\\'):
+            value = '\\\\?\\UNC\\' + value[2:]
+        else:
+            value = '\\\\?\\' + value
+    return Path(value)
+
+
+def monitor_icon(data):
+    """Replace classic DiskObject ToolTypes, retaining the original image data."""
+    if len(data) < 78 or data[:2] != b'\xe3\x10':
+        raise ValueError('unsupported monitor icon')
+    render, selected = struct.unpack_from('>II', data, 22)
+    deftool, tooltypes, _, _, drawer = struct.unpack_from('>IIIII', data, 50)
+    pos = 78 + (56 if drawer else 0)
+    for present in (render, selected):
+        if present:
+            width, height, depth, pixels = struct.unpack_from('>HHHI', data, pos + 4)
+            pos += 20 + (depth * height * ((width + 15) // 16 * 2) if pixels else 0)
+    if deftool:
+        pos += 4 + struct.unpack_from('>I', data, pos)[0]
+    end = pos
+    if tooltypes:
+        count = struct.unpack_from('>I', data, end)[0] // 4 - 1
+        end += 4
+        if not 0 <= count <= 1024:
+            raise ValueError('invalid monitor ToolTypes')
+        for _ in range(count):
+            end += 4 + struct.unpack_from('>I', data, end)[0]
+    if end > len(data):
+        raise ValueError('truncated monitor icon')
+    tips = ['BOARDTYPE=AmigaPPCRTG', 'IGNOREMASK=Yes', 'SOFTSPRITE=Yes', 'CMPLENGTH=11',
+            'VSYNCMIN=49', 'VSYNCMAX=76', 'HSYNCMIN=15000', 'HSYNCMAX=100000']
+    tips += ['MODE=' + m + '@60' for m in ('640x480', '800x600', '1024x768', '1280x720', '1280x1024', '1920x1080')]
+    head = bytearray(data[:pos])
+    head[54:58] = struct.pack('>I', 1)
+    return head + struct.pack('>I', (len(tips) + 1) * 4) + b''.join(
+        struct.pack('>I', len(t) + 1) + t.encode() + b'\0' for t in tips) + data[end:]
+
+
+FIRST_BOOT_SCREEN = '''; AmiPi603: on the first boot open Workbench on the HDMI (RTG) screen
+If NOT EXISTS ENVARC:Sys/screenmode.prefs
+  C:BuildScreenModePrefs 1024 768 16 DEFAULT
+  Copy >NIL: ENV:Sys/screenmode.prefs ENVARC:Sys/ QUIET
+EndIf
+'''
+
+
+def install(system, artifacts, disc):
+    kick = find(system, 'Kickstart')
+    layout = find(kick, 'KickLayout-A1200')
+    text = layout.read_text(encoding='latin-1')
+    module = 'MODULE Kickstart/amigappc-sd.device'
+    if module not in text:
+        lines = []
+        inserted = 0
+        for line in text.splitlines():
+            lines.append(line)
+            if line.strip().casefold() == 'module kickstart/a1200/scsi.device_ppc.kmod':
+                lines.append(module)
+                inserted += 1
+        if not inserted:
+            raise ValueError('Classic A1200 IDE module anchor not found in KickLayout-A1200')
+        text = '\n'.join(lines) + '\n'
+    layout.write_text(text, encoding='latin-1')
+    config = find(kick, 'diskboot.config')
+    text = config.read_text(encoding='latin-1')
+    if 'amigappc-sd.device' not in text:
+        text = text.rstrip() + '\namigappc-sd.device 1 1\n'
+    config.write_text(text, encoding='latin-1')
+    for name, destination in DRIVERS.items():
+        parent, name_on_disk = destination.rsplit('/', 1)
+        shutil.copyfile(artifacts / name, directory(system, parent) / name_on_disk)
+    monitors = find(system, 'Devs/Monitors')
+    shutil.copyfile(find(disc, 'Installation-Files/RTG'), monitors / 'AmigaPPCRTG')
+    (monitors / 'AmigaPPCRTG.info').write_bytes(monitor_icon(find(disc, 'Installation-Files/RTG.info').read_bytes()))
+    interfaces = directory(system, 'Devs/NetInterfaces')
+    (interfaces / 'AmigaPPCNet').write_text('device=amigappc-net.device\nunit=0\nconfigure=dhcp\n', encoding='ascii')
+    # First boot only: put Workbench on the RTG (HDMI) screen, 1024x768x16, with the user's own copy of the
+    # tool the Live CD uses for the same purpose; IPrefs then opens Workbench there.
+    shutil.copyfile(find(disc, 'Installation-Support/BuildScreenModePrefs'), find(system, 'C') / 'BuildScreenModePrefs')
+    startup = find(system, 'S/Startup-Sequence')
+    text = startup.read_text(encoding='latin-1')
+    if FIRST_BOOT_SCREEN not in text:
+        if '\nIPrefs\n' not in text:
+            raise ValueError('IPrefs line not found in S/Startup-Sequence')
+        text = text.replace('\nIPrefs\n', '\n' + FIRST_BOOT_SCREEN + 'IPrefs\n', 1)
+        startup.write_text(text, encoding='latin-1')
+    saved_env = directory(system, 'Prefs/Env-Archive/Warp3D')
+    (saved_env / 'HWDriver').write_text('W3D_AmigaPPC.library\n', encoding='ascii')
+    for item in saved_env.iterdir():
+        if item.name.casefold() == 'cpudriver':
+            item.unlink()  # Only the temporary extracted copy is changed.
+    return find(system, 'L/FastFileSystem')
+
+
+def boot_tree(args, target, files):
+    (target / 'overlays').mkdir()
+    for name, data in files.items():
+        # Device-tree overlays from the Raspberry Pi firmware go to overlays/, everything else to the root.
+        (target / ('overlays/' + name if name.endswith('.dtbo') else name)).write_bytes(data)
+    (target / 'SHA256SUMS.json').write_text(json.dumps({n: hashlib.sha256(d).hexdigest() for n, d in files.items()}, indent=2) + '\n')
+    shutil.copyfile(args.artifacts / 'AmiPi603.img', target / 'AmiPi603.img')
+    shutil.copyfile(args.artifacts / 'emu68.dtbo', target / 'overlays/emu68.dtbo')
+    kick = args.kickstart.read_bytes()
+    mini = (args.artifacts / 'minirom.bin').read_bytes()
+    if len(kick) != 512 * 1024 or not 2 <= len(mini) < 512 * 1024 or mini[:2] != b'\x11\x11':
+        raise ValueError('expected 512 KiB Kickstart and an AmiPi603 minirom')
+    rom = kick + mini + b'\xff' * (512 * 1024 - len(mini))
+    image = wifi_container.append(rom, {name: files[name] for name in wifi_container.NAMES})
+    wifi_container.parse(image)
+    (target / 'rom-bppc.bin').write_bytes(image)
+    # The configuration the reference A1200 runs with; only the network and console choices vary.
+    options = ['emu68']
+    if args.console:
+        options.append('rc')  # remote console: no authentication, enable only on a trusted network
+    if args.network == 'ethernet':
+        options.append('ethernet')
+    options += ['ppc_enable', 'blizzard_ppc', 'int2_gate', 'ppc_tb_mul=12']
+    config = """# AmiPi603 for Raspberry Pi 4 in a PiStorm32-lite (Amiga 1200)
+kernel=AmiPi603.img
+initramfs rom-bppc.bin
+arm_64bit=1
+disable_splash=1
+avoid_warnings=1
+gpu_mem=32
+enable_uart=1
+dtoverlay=disable-bt
+dtoverlay=""" + ','.join(options) + """
+# Wi-Fi instead of wired Ethernet: remove 'ethernet' above and add on separate lines
+#   dtparam=wifi_ssid=<your network name>
+#   dtparam=wifi_psk=<its passphrase>
+# Treat this card as sensitive when credentials are present. Do not share it.
+# The Paula copy on HDMI starts by itself with the release firmware (built with PPC_PAULA_HDMI_AUTOSTART=ON).
+"""
+    (target / 'config.txt').write_text(config, encoding='ascii')
+
+
+def fat_image(path, source):
+    from pyfatfs.PyFat import PyFat
+    from pyfatfs.PyFatFS import PyFatFS
+    path.touch()
+    fat = PyFat()
+    fat.mkfs(str(path), fat_type=PyFat.FAT_TYPE_FAT32, size=BOOT_SECTORS * 512, label='AMIPI603')
+    fat.close()
+    with PyFatFS(str(path)) as fs:
+        for p in sorted(source.rglob('*')):
+            rel = p.relative_to(source).as_posix()
+            if p.is_dir():
+                fs.makedirs(rel, recreate=True)
+            else:
+                fs.writebytes(rel, p.read_bytes())
+    with PyFatFS(str(path), read_only=True) as fs:
+        for p in source.rglob('*'):
+            if p.is_file() and fs.readbytes(p.relative_to(source).as_posix()) != p.read_bytes():
+                raise ValueError('FAT readback mismatch')
+
+
+def amiga_image(path, tree, ffs, live, install_mb):
+    from amitools.tools import rdbtool, xdftool
+    def run(function, args):
+        result = function([str(path)] + args)
+        if result not in (0, None):
+            raise ValueError('amitools returned ' + str(result))
+    commands = ['create', f'chs={(live + install_mb) * 4},16,32', '+', 'init', 'rdb_cyls=8', '+',
+                'fsadd', str(ffs), 'dostype=DOS7', 'version=53.2', '+', 'add',
+                f'size={live - 2}MiB' if install_mb else 'size=100%', 'name=DH0', 'dostype=DOS7', 'bootable=true', 'pri=5']
+    if install_mb:
+        commands += ['+', 'add', f'size={install_mb}MiB', 'name=DH1', 'dostype=DOS7']
+    run(rdbtool.main, commands)
+    rdb_order.reorder(path)
+    run(xdftool.main, ['open', 'part=DH0', '+', 'format', os4_install.VOLUME_NAME, 'DOS7'])
+    for p in sorted(tree.iterdir()):
+        run(xdftool.main, ['open', 'part=DH0', '+', 'write', str(p)])
+    if install_mb:
+        run(xdftool.main, ['open', 'part=DH1', '+', 'format', 'Work', 'DOS7'])
+
+
+def build(args):
+    if args.output.exists() or args.output.is_symlink():
+        raise ValueError('output already exists; choose a new image filename')
+    if not args.output.parent.is_dir() or args.system_mb < 32 or args.install_mb < 0 or (0 < args.install_mb < 16):
+        raise ValueError('invalid output directory or partition size')
+    if args.system_mb + args.install_mb > 128000:
+        raise ValueError('image exceeds supported 128000 MiB limit')
+    for name in (*DRIVERS, 'AmiPi603.img', 'minirom.bin', 'emu68.dtbo'):
+        if not (args.artifacts / name).is_file() or not (args.artifacts / name).stat().st_size:
+            raise ValueError('missing release artifact: ' + name)
+    # Keep temporary files on the output filesystem; publish only after all image checks.
+    with tempfile.TemporaryDirectory(prefix='amipi603-', dir=args.output.parent) as tmp:
+        tmp = Path(tmp)
+        tree, boot = tmp / 'iso', tmp / 'boot'
+        boot.mkdir()
+        cache = args.firmware_dir if args.firmware_dir else tmp / 'firmware-cache'
+        files = firmware_fetch.collect(cache, offline=args.offline)
+        ISO(args.iso).extract(tree)
+        system = os4_install.prepare(tree, tmp / 'system')
+        os4_updates.apply_updates(system, getattr(args, 'update', []))
+        ffs = install(system, args.artifacts, tree)
+        boot_tree(args, boot, files)
+        fat_image(tmp / 'boot.fat', boot)
+        amiga_image(tmp / 'amiga.hdf', system, ffs, args.system_mb, args.install_mb)
+        sectors = (tmp / 'amiga.hdf').stat().st_size // 512
+        mbr = bytearray(512)
+        for offset, kind, start, count in ((446, 0x0c, BOOT_START, BOOT_SECTORS), (462, 0x76, AMIGA_START, sectors)):
+            mbr[offset:offset + 16] = struct.pack('<B3sB3sII', 0, b'\xfe\xff\xff', kind, b'\xfe\xff\xff', start, count)
+        mbr[510:] = b'\x55\xaa'
+        image = tmp / 'card.img'
+        with image.open('wb') as out:
+            out.truncate((AMIGA_START + sectors) * 512)
+            out.write(mbr)
+            for source, start in ((tmp / 'boot.fat', BOOT_START), (tmp / 'amiga.hdf', AMIGA_START)):
+                out.seek(start * 512)
+                with source.open('rb') as inp:
+                    shutil.copyfileobj(inp, out, MIB)
+        # Exclusive destination creation avoids replacing an existing file after a race.
+        try:
+            with args.output.open('xb') as out:
+                try:
+                    with image.open('rb') as inp:
+                        shutil.copyfileobj(inp, out, MIB)
+                except BaseException:
+                    out.close()
+                    args.output.unlink()
+                    raise
+        except FileExistsError:
+            raise ValueError('output appeared during build; left untouched') from None
+    print('Created image:', args.output.name)
+    print('Write this image with Raspberry Pi Imager or balenaEtcher. It contains your licensed OS and ROM.')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('iso', 'kickstart', 'artifacts', 'output'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--firmware-dir', type=Path, help='directory of the pinned official files (filled on first online run, reusable offline)')
+    parser.add_argument('--offline', action='store_true', help='forbid downloads; requires --firmware-dir')
+    parser.add_argument('--update', type=Path, action='append', default=[], metavar='FILE.lha',
+                        help='owned official OS4 update; repeat in installation order (before AmiPi603 drivers)')
+    parser.add_argument('--system-mb', '--live-mb', dest='system_mb', type=int, default=2048,
+                        help='DH0 system area in MiB (includes 2 MiB of RDB reservation)')
+    parser.add_argument('--install-mb', type=int, default=0, help='optional empty DH1, in MiB')
+    parser.add_argument('--network', choices=('ethernet', 'wifi'), default='ethernet')
+    parser.add_argument('--console', action='store_true')
+    args = parser.parse_args(argv)
+    args.update = [host_path(path) for path in args.update]
+    for name in ('iso', 'kickstart', 'artifacts', 'firmware_dir', 'output'):
+        if getattr(args, name) is not None:
+            setattr(args, name, host_path(getattr(args, name)))
+    if args.offline and args.firmware_dir is None:
+        parser.error('--offline requires --firmware-dir')
+    try:
+        build(args)
+    except (OSError, ValueError, ImportError, struct.error, tarfile.TarError) as error:
+        parser.exit(1, 'Image build failed: ' + str(error) + '\n')
+
+
+if __name__ == '__main__':
+    main()

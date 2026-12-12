@@ -1,0 +1,6 @@
+Files of WiFiPi.device (https://github.com/michalsc/WiFiPi.device, commit 1752e4f of 2025-12-30, MPL-2.0),
+the bus and chip part, compiled for the ARM side of the emulator against ../compat and ../wifipi.h.
+
+Changes to the copies: sdio.c - register address casts through uintptr_t instead of ULONG;
+wifipi.c - its private copy of delay_us() removed (the one of sdio.c is used).
+Not taken: device.c, unit.c, packet.c, init.c (AmigaOS device, tasks and messages); ../wifi.c does their job.

@@ -1,0 +1,87 @@
+AmiPi603 — third-party notices and source audit
+
+AmiPi603 is based on Emu68 but is not Emu68; report AmiPi603 problems to AmiPi603.
+Project: https://github.com/itk80/AmiPi603
+
+Emu68
+  Author: Michal Schulz and contributors (firmware/AUTHORS).
+  Source: https://github.com/michalsc/Emu68
+  Base commit: 61a61f7. Licence: MPL-2.0, full text in LICENSE.
+  Existing source notices and AUTHORS are retained verbatim, including the
+  authors' public contact addresses.
+  AmiPi603 additions and project tools/drivers/tests are MPL-2.0.
+
+Mesa and Random06457
+  The V3D packet/list, tiling, mip layout and shader encoding portions identify
+  Mesa revision 5719eb72fdfa70add61954c51e066b7d3642c729 and Random06457 revision
+  a4f74ff75963cf387fe5a42b6c6aeb2d67923c5f in their source notices.
+  Mesa: https://gitlab.freedesktop.org/mesa/mesa
+  The MIT notices, including Broadcom, Raspberry Pi Ltd, Intel, Rob Clark and
+  Random06457 credits, remain in firmware/src/raspi/v3d*.c/.h and
+  tests/v3d/qpu_notice.txt. These notices also cover generated shader arrays.
+  External Mesa reference sources are not bundled; optional oracle tests skip
+  explicitly without a user-supplied snapshot.
+
+WiFiPi.device and Broadcom/OpenBSD headers
+  https://github.com/michalsc/WiFiPi.device
+  Commit 1752e4f, as recorded in firmware/src/wifi/upstream/README; MPL-2.0.
+  Broadcom and OpenBSD-derived register headers carry their own ISC/BSD terms
+  and author notices. Those remain unchanged. The source's reference to Linux
+  concerns explicitly ISC-licensed Broadcom headers, not a GPL driver import.
+
+Other inherited Emu68 components
+  libdeflate: Eric Biggers, MIT; https://github.com/ebiggers/libdeflate
+  Revision bd925ae68e99f65d69f20181cb845aaba5c8f098.
+  firmware/external/libdeflate/COPYING is retained with source.
+  Lib(X)SVF: ISC-style; firmware/src/pistorm/libxsvf/COPYING, retained with source.
+  The PPC ROM kernel carries the MIT notice of Dennis van der Boon.
+  Capstone and tiny-stl are not bundled. Build with ENABLE_DISASM=OFF.
+
+Provenance and distribution decisions
+  The old Ethernet prototype is excluded: its GENET code explicitly derives
+  from U-Boot/Linux under GPL-2.0-or-later. The published firmware GENET file
+  is a different implementation with direct MMIO, one polled ring, bounded
+  waits and a shared-send ownership protocol. Comparison found shared hardware
+  register names/values but no substantial normalized line matches to the
+  excluded GPL GENET implementation or the locally available QEMU/WinUAE/Linux
+  snapshots. Common reset/descriptor ordering alone does not establish copying.
+  This is a limited source comparison, not proof of independent authorship.
+  The old OS4 Ethernet device explicitly says it was adapted FROM our network
+  device, explaining the shared SANA-II code, not the reverse direction.
+
+  Inherited AROS files: AROS Public License 1.1. The twelve utility/font/header
+  files come unchanged from Emu68 commit 61a61f7, with their original notices.
+  The full licence is in licenses/AROS-APL-1.1.txt; authoritative source:
+  https://aros.sourceforge.io/license.html
+  File digests and byte-for-byte upstream comparisons are in docs/PROVENANCE.md.
+
+  WarpOS header, (C) 1998 Haage & Partner, distributed unchanged as in upstream Emu68.
+  This describes src/ppc/include/powerpc/powerpc_protos.h at commit 61a61f7;
+  its original notice is retained, without relicensing it as our own code.
+
+  PiStorm FPGA images: PiStorm project, MIT, Copyright (c) 2021 PiStorm developers.
+  Full licence: licenses/PiStorm-MIT.txt. The three compressed images match
+  upstream Emu68 commit 61a61f7 exactly; SHA-256 values are in docs/PROVENANCE.md.
+  Source project: https://github.com/captain-amygdala/pistorm
+
+  Raspberry Pi boot firmware and Cypress Wi-Fi firmware are NOT redistributed
+  in the AmiPi603 source or binary archives. The card builder fetches pinned
+  archives from raspberrypi/firmware and RPi-Distro/firmware-nonfree on the user's
+  machine, verifies SHA-256, and preserves selected file bytes and licence texts.
+  Official sources and checksum evidence are in tools/mkcard/firmware-pins.json.
+  Raspberry Pi LICENCE.broadcom allows unmodified binary redistribution for
+  Raspberry Pi devices with its notice. The Cypress terms allow unmodified
+  object-code distribution solely for Cypress ICs and prohibit derivative works.
+  These are third-party terms, not MPL. The full corresponding LICENCE.broadcom,
+  COPYING.linux and debian/copyright (saved as CYPRESS-COPYRIGHT.txt) accompany
+  the user-generated FAT files. No licence text is replaced by this summary.
+  The runtime container is transport packaging; firmware payload bytes are unchanged.
+
+  OS4/SDKs, Kickstart, original accelerator flash, disassembly notes, commercial
+  software and modified third-party binaries are excluded. The optional driver
+  interface-table checks do not ship their private input or require it to run.
+
+Python dependencies
+  The card builder imports separately installed amitools and pyfatfs. They are
+  not vendored or relicensed by this project. Preserve their package notices if
+  distributing a Python environment. The ISO reader itself is original MPL code.

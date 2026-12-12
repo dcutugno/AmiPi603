@@ -1,0 +1,222 @@
+/*
+    Copyright © 2019 Michal Schulz <michal.schulz@gmx.de>
+    https://github.com/michalsc
+
+    This Source Code Form is subject to the terms of the
+    Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
+    with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+
+#ifndef _CONFIG_H
+#define _CONFIG_H
+
+#define CACHE_SET_COUNT         128
+#define CACHE_WAY_COUNT         8
+
+#define ARM_FEATURE_HAS_DIV     1
+#define ARM_FEATURE_HAS_BITFLD  1
+#define ARM_FEATURE_HAS_BITCNT  1
+#define ARM_FEATURE_HAS_SWP     1
+#define ARM_FEATURE_HAS_VDIV    1
+#define ARM_FEATURE_HAS_SQRT    1
+
+#ifndef SET_FEATURES_AT_RUNTIME
+#define SET_FEATURES_AT_RUNTIME 1
+#endif
+
+#ifndef SET_OPTIONS_AT_RUNTIME
+#define SET_OPTIONS_AT_RUNTIME  0
+#endif
+
+/* Set 1 to propagate SO bit from XER to CRn */
+#ifndef PPC_SO_PROPAGATION
+#define PPC_SO_PROPAGATION      0
+#endif
+
+// Conservative local flag liveness and shorter integer flag sequences.
+#ifndef PPC_FLAG_OPT
+#define PPC_FLAG_OPT            0
+#endif
+
+/* Set 1 to return the NaN PowerPC returns (first NaN operand, quiet), costs few instructions per FPU operation */
+#ifndef PPC_NAN_PROPAGATION
+#define PPC_NAN_PROPAGATION     0
+#endif
+
+// Stage 1 68k hypercalls use the system-mode guest MMU. Disabled builds keep the original JIT path.
+#ifndef PPC_M68K_HCALL
+#define PPC_M68K_HCALL          0
+#endif
+
+/*
+    Set 1 for 603e system mode: reset from a raw ROM image at 0xfff00000, full MSR, exception vectors selected by
+    MSR[IP], illegal instructions raise a program exception. The WarpOS-like built-in ROM is not used then.
+*/
+#ifndef PPC_SYSTEM_MODE
+#define PPC_SYSTEM_MODE         0
+#endif
+
+#if PPC_M68K_HCALL && !PPC_SYSTEM_MODE
+#error "PPC_M68K_HCALL requires PPC_SYSTEM_MODE"
+#endif
+
+/*
+    Set 1 (with PPC_SYSTEM_MODE) for the test bench of ppc_bridge.h: the PPC core is driven by an Amiga emulator
+    through shared memory instead of being started from a ROM image. Not for real hardware.
+*/
+/* Model of the Blizzard PPC board (src/boards/blizzardppc.c); needs PPC_SYSTEM_MODE, PPC_BRIDGE and a PiStorm variant */
+#ifndef PPC_BOARD
+#define PPC_BOARD 0
+#endif
+
+// Stage B diagnostic HDMI0 audio. No code/state/hooks in disabled builds.
+#ifndef PPC_HDMI_AUDIO
+#define PPC_HDMI_AUDIO 0
+#endif
+
+// DMA preferred; set DMA=0 to force the diagnostic polled path.
+#ifndef PPC_HDMI_AUDIO_DMA
+#define PPC_HDMI_AUDIO_DMA 1
+#endif
+#ifndef PPC_HDMI_AUDIO_POLL_FALLBACK
+#define PPC_HDMI_AUDIO_POLL_FALLBACK 1
+#endif
+
+// Listen-only Paula copy. No observer, storage or service when disabled.
+#ifndef PPC_PAULA_HDMI
+#define PPC_PAULA_HDMI 0
+#endif
+#ifndef PPC_PAULA_HDMI_AUTOSTART
+#define PPC_PAULA_HDMI_AUTOSTART 0
+#endif
+#ifndef PPC_PAULA_CLOCK_HZ
+#define PPC_PAULA_CLOCK_HZ 3546895u
+#endif
+
+// Housekeeper-only, polled BCM2711 V3D 4.2 experiment. No effect on the RTG3D backend yet.
+#ifndef PPC_V3D
+#define PPC_V3D 0
+#endif
+
+/* Test bench: the Amiga bus of the PiStorm variant is the mailbox of include/ppc_bridge.h instead of the FPGA */
+#ifndef PISTORM_BRIDGE
+#define PISTORM_BRIDGE 0
+#endif
+
+#ifndef PPC_BRIDGE
+#define PPC_BRIDGE              0
+#endif
+
+/* Wake experiments, off: on the A1200 they cost about 14 % of PPC speed and did not cure the late wake-ups
+   (those were lock starvation, see sd_reset_service in boards/blizzardppc.c). */
+#ifndef PPC_BRIDGE_IDLE_EXIT
+#define PPC_BRIDGE_IDLE_EXIT    0       /* Dispatch loops without guest memory accesses */
+#endif
+#ifndef PPC_BRIDGE_WAIT_YIELD
+#define PPC_BRIDGE_WAIT_YIELD   0       /* Dispatch wait instead of sleeping on INT64 */
+#endif
+#ifndef PPC_BRIDGE_ORDERED
+#define PPC_BRIDGE_ORDERED      0       /* Acquire/release control-page access */
+#endif
+
+/*
+    Ways per set of the software loaded TLB in system mode. The 603e has 2. More ways mean fewer TLB miss exceptions,
+    software cannot tell the difference except by timing.
+*/
+/*
+    Test bench: counters and timers of the slow paths (lookups of blocks, MMU operations, data aborts, accesses to the
+    board and the bus), printed with every twelfth state dump of the remote control, and the statistics of the network
+    port. Off by default: build with -DPPC_PERF=1 to measure.
+*/
+#ifndef PPC_PERF
+#define PPC_PERF                0
+#endif
+
+#ifndef PPC_TLB_WAYS
+#define PPC_TLB_WAYS            2
+#endif
+
+/* Memory of the Blizzard PPC board, from 0x40000000: 256MB as the real board takes (two 128MB modules), or 512MB
+   (0x20000000), which needs a flash that sizes that much, see boards/blizzardppc.c. */
+#ifndef BPPC_RAM_SIZE
+#define BPPC_RAM_SIZE           0x10000000u
+#endif
+#if BPPC_RAM_SIZE != 0x10000000u && BPPC_RAM_SIZE != 0x20000000u
+#error BPPC_RAM_SIZE_must_be_256MB_or_512MB
+#endif
+
+/* Extra software-TLB sets; 5 preserves the original 32 congruence classes. */
+#ifndef PPC_TLB_SETS_LOG2
+#define PPC_TLB_SETS_LOG2       5
+#endif
+#if PPC_TLB_SETS_LOG2 < 5 || PPC_TLB_SETS_LOG2 > 12
+#error PPC_TLB_SETS_LOG2_must_be_between_5_and_12
+#endif
+
+/* Processor version reported in system mode: 603e as modelled by QEMU "603e" */
+#ifndef PPC_SYSTEM_PVR
+#define PPC_SYSTEM_PVR          0x00060401
+#endif
+
+#define EMU68_USE_LRU           1
+#define EMU68_LRU_WAY_COUNT     4
+#define EMU68_LRU_SET_COUNT     512
+
+// Experimental unit chaining; keep disabled until measured on hardware.
+#ifndef PPC_FAST_INDIRECT
+#define PPC_FAST_INDIRECT       0
+#endif
+// Diagnostic counters are independent of PPC_PERF and add overhead; disable for timing comparisons.
+#ifndef PPC_FAST_INDIRECT_STATS
+#define PPC_FAST_INDIRECT_STATS 0
+#endif
+// Preserve per-C-turn performance sampling and the non-system-mode exit contract.
+#define PPC_FAST_INDIRECT_ACTIVE (PPC_FAST_INDIRECT && PPC_SYSTEM_MODE && EMU68_USE_LRU && !PPC_PERF)
+
+#define EMU68_ARM_CACHE_SIZE    (4*1024*1024)
+#define EMU68_M68K_INSN_DEPTH   256
+#define EMU68_HOST_BIG_ENDIAN   1
+#define EMU68_HAS_SETEND        1
+#define EMU68_DEF_BRANCH_TAKEN  0
+#define EMU68_DEF_BRANCH_AUTO   1
+#define EMU68_DEF_BRANCH_AUTO_RANGE 256
+#define EMU68_INSN_COUNTER      1
+#define EMU68_MAX_LOOP_COUNT    8
+#define EMU68_BRANCH_INLINE_DISTANCE 8191
+#define EMU68_USE_RETURN_STACK  1
+#define EMU68_WEAK_CFLUSH       1
+#define EMU68_WEAK_CFLUSH_LIMIT 500
+
+#define EMU68_WEAK_CFLUSH_SLOW  0
+#define EMU68_PC_REG_HISTORY    0
+#define EMU68_CCR_SCAN_DEPTH    20
+#define EMU68_CCR_BREAK_AT_UNIT_END 1
+
+#define EMU68_HASHSIZE          65536
+#define EMU68_HASHMASK          (EMU68_HASHSIZE - 1)
+#define EMU68_HASHSHIFT         2
+
+#ifdef PISTORM_ANY_MODEL
+
+/* Speed for bitbang RS232... */
+#define PISTORM_BITBANG_SPEED   921600
+
+#endif
+
+#ifndef VERSION_STRING_DATE
+#define VERSION_STRING_DATE ""
+#endif
+
+/* 2 MB pages of the emulator itself: image plus heap. The V3D backend keeps a 32 MB arena and a 4 MB page table on the heap. */
+#if PPC_BOARD /* both 3D backends: the software one needs depth, stencil and texture pools as well */
+#define KERNEL_SYS_PAGES        40
+#else
+#define KERNEL_SYS_PAGES        16
+#endif
+#define KERNEL_JIT_PAGES        32
+#define KERNEL_RSRVD_PAGES      (KERNEL_SYS_PAGES)
+
+#define EMU68_LOG_FETCHES       0
+#define EMU68_LOG_USES          0
+
+#endif /* _CONFIG_H */

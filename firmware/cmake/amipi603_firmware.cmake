@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MPL-2.0
+# Release builds do not download or package Raspberry Pi boot firmware.
+# Defining the function here overrides the upstream download helper only when requested.
+if(AMIPI603_SKIP_BOOT_FILES)
+    function(download_raspi_firmware)
+        message(STATUS "Pi boot files are obtained by the card builder on the user machine")
+    endfunction()
+elseif(DEFINED AMIPI603_BOOT_DIR)
+    function(download_raspi_firmware)
+        foreach(F LICENCE.broadcom start4.elf fixup4.dat bcm2711-rpi-4-b.dtb)
+            if(NOT EXISTS "${AMIPI603_BOOT_DIR}/${F}")
+                message(FATAL_ERROR "Missing release boot input: ${F}")
+            endif()
+            file(SIZE "${AMIPI603_BOOT_DIR}/${F}" FILE_SIZE)
+            if(FILE_SIZE EQUAL 0)
+                message(FATAL_ERROR "Empty release boot input: ${F}")
+            endif()
+            install(FILES "${AMIPI603_BOOT_DIR}/${F}" DESTINATION .)
+        endforeach()
+    endfunction()
+endif()

@@ -1,0 +1,340 @@
+/*
+    This Source Code Form is subject to the terms of the
+    Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
+    with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+
+/*
+    HDMI output for the PPC guest (AmigaOS 4, Picasso96) of the Blizzard PPC model.
+
+    The guest draws into 16MB of its own memory. Its driver (AmigaPPC drivers/rtg) tells where that memory is, page
+    by page, and which part of it is on the screen; this file copies that part to the framebuffer of the firmware.
+    The copying is done by the core of the 68k while the board holds the 68k in reset, which is what AmigaOS 4 does
+    for good: BPPCHold68k() calls RTGFrame() instead of sleeping.
+
+    Registers at 0x00f70100, 32-bit big-endian accesses of the PPC:
+
+        0x100  read: 'APRG'
+        0x104  write: number of the 4K page of the video memory the next write to 0x108 is about
+        0x108  write: effective address of that page. read: 1 if the last one was taken, 0 if the guest has to
+               touch the page and write again
+        0x10c  width << 16 | height         0x110  bits per pixel, 16 (R5G6B5, little-endian) or 32 (B8G8R8A8)
+        0x114  bytes per row                0x118  offset of the first visible pixel in the video memory
+        0x11c  write: 1 = show what 0x10c-0x118 describe, 0 = stop
+
+    Drawing, done here by native code instead of translated code of the guest. Offsets are into the video memory:
+
+        0x120  source                       0x124  destination
+        0x128  bytes per row of the source  0x12c  bytes per row of the destination
+        0x130  bytes of a row to do         0x134  rows
+        0x138  value to fill with, as the PPC would store it (16 or 32 bits)
+        0x13c  write: 1 = copy (the areas may overlap), 2 = fill with 16-bit values, 3 = fill with 32-bit values,
+               4 = invert. read: 1 if the last one was done, 0 if it was outside the video memory (do it yourself)
+
+        0x140  existing DRAW_STATS diagnostics (preserved)
+        0x144  3D command buffer effective address
+        0x148  write: byte length, execute synchronously; read: last submitted length
+        0x14c  3D status: zero = success, otherwise command index << 8 | reason
+        0x150  write: query selector; read: protocol version/limit (rtg3d_protocol.h)
+
+    full copy of every frame through the cached mapping of the framebuffer, no vertical sync. Dirty
+    rectangles or handing the memory of the guest to the firmware directly if it is too slow.
+*/
+
+#include "config.h"
+#if PPC_BOARD && PPC_PAULA_HDMI
+#include "../raspi/paula_hdmi.h"
+#endif
+
+#if PPC_BOARD
+
+#include <stdint.h>
+#include "support.h"
+#include "support_rpi.h"
+#include "rtg3d.h"
+#if PPC_V3D
+#include "rtg3d_v3d.h"
+#endif
+
+#define PAGES 4096
+
+extern void *PPCMMUHostAddress(uint32_t ea, int write);
+extern uint32_t display_depth;
+
+struct view { uint32_t size, depth, pitch, offset, enable; };
+
+static uint8_t *pages[PAGES];
+static uint32_t page_index, page_ok;
+static struct view pending, active;
+static volatile uint32_t seq;
+static uint32_t draw[7];
+static uint32_t draw_ok;
+static uint32_t command_address, command_bytes, command_status, query_selector;
+
+enum { DRAW_SRC, DRAW_DST, DRAW_SRC_PITCH, DRAW_DST_PITCH, DRAW_BYTES, DRAW_ROWS, DRAW_VALUE };
+
+/* The piece of a row at offset `at` which is in one page: its address (NULL: page not reported) and length */
+static uint8_t *piece(uint32_t at, uint32_t *n)
+{
+    if (*n > 4096 - (at & 4095)) *n = 4096 - (at & 4095);
+    return pages[at >> 12] ? pages[at >> 12] + (at & 4095) : NULL;
+}
+
+static int drawing(uint32_t op)
+{
+    const uint32_t bytes = draw[DRAW_BYTES], rows = draw[DRAW_ROWS];
+    const uint64_t limit = (uint64_t)PAGES * 4096;
+    const int copy = op == 1;
+    /* An overlapping copy to a higher address goes from the end */
+    const int back = copy && draw[DRAW_DST] > draw[DRAW_SRC];
+
+    if (op < 1 || op > 4 || !bytes || !rows || bytes > 0x10000 || rows > 0x10000 ||
+        draw[DRAW_DST] + (uint64_t)(rows - 1) * draw[DRAW_DST_PITCH] + bytes > limit ||
+        (copy && draw[DRAW_SRC] + (uint64_t)(rows - 1) * draw[DRAW_SRC_PITCH] + bytes > limit) ||
+        /* rows of a rectangle do not run into each other */
+        (rows > 1 && (bytes > draw[DRAW_DST_PITCH] || (copy && bytes > draw[DRAW_SRC_PITCH]))) ||
+        (op == 2 && ((bytes | draw[DRAW_DST] | draw[DRAW_DST_PITCH]) & 1)) ||
+        (op == 3 && ((bytes | draw[DRAW_DST] | draw[DRAW_DST_PITCH]) & 3)))
+        return 0;
+
+    /* Nothing is done unless all of it can be: every page is there, and areas which overlap have the same pitch */
+    {
+        const uint32_t d0 = draw[DRAW_DST], d1 = d0 + (rows - 1) * draw[DRAW_DST_PITCH] + bytes;
+        const uint32_t s0 = draw[DRAW_SRC], s1 = s0 + (rows - 1) * draw[DRAW_SRC_PITCH] + bytes;
+
+        for (uint32_t p = d0 >> 12; p <= (d1 - 1) >> 12; p++) if (!pages[p]) return 0;
+        if (copy) {
+            for (uint32_t p = s0 >> 12; p <= (s1 - 1) >> 12; p++) if (!pages[p]) return 0;
+            if (draw[DRAW_SRC_PITCH] != draw[DRAW_DST_PITCH] && s0 < d1 && d0 < s1) return 0;
+        }
+    }
+
+    for (uint32_t i = 0; i < rows; i++)
+    {
+        const uint32_t y = back ? rows - 1 - i : i;
+        uint32_t d = draw[DRAW_DST] + y * draw[DRAW_DST_PITCH], s = draw[DRAW_SRC] + y * draw[DRAW_SRC_PITCH];
+        uint32_t left = bytes;
+
+        while (left)
+        {
+            uint32_t n = left;
+            uint8_t *to, *from = NULL;
+
+            if (back) {
+                /* the piece which ends where the rest ends, in one page on both sides */
+                if (n > ((d + left - 1) & 4095) + 1) n = ((d + left - 1) & 4095) + 1;
+                if (n > ((s + left - 1) & 4095) + 1) n = ((s + left - 1) & 4095) + 1;
+                to = piece(d + left - n, &n);
+                from = piece(s + left - n, &n);
+            } else {
+                to = piece(d, &n);
+                if (copy) from = piece(s, &n);
+            }
+
+            if (to && (from || !copy)) {
+                if (copy)
+                    memmove(to, from, n);
+                else if (op == 2)
+                    for (uint32_t k = 0; k < n; k += 2) *(uint16_t *)(to + k) = draw[DRAW_VALUE];
+                else if (op == 3)
+                    for (uint32_t k = 0; k < n; k += 4) *(uint32_t *)(to + k) = draw[DRAW_VALUE];
+                else
+                    for (uint32_t k = 0; k < n; k++) to[k] = ~to[k];
+            }
+            if (!back) { d += n; s += n; }
+            left -= n;
+        }
+    }
+    return 1;
+}
+
+uint32_t RTGPort(uint32_t offset, int size, int write, uint32_t value)
+{
+    if (size != 4)
+        return 0;
+    switch (offset & 0xfc)
+    {
+        case 0x00: return 0x41505247;
+        case 0x04: if (write) page_index = value; return page_index;
+        case 0x08:
+            if (write) {
+                uint8_t *host = page_index < PAGES ? PPCMMUHostAddress(value & ~4095u, 0) : NULL;
+                page_ok = host != NULL;
+                if (host) pages[page_index] = host;
+            }
+            return page_ok;
+        case 0x0c: if (write) pending.size = value; return pending.size;
+        case 0x10: if (write) pending.depth = value; return pending.depth;
+        case 0x14: if (write) pending.pitch = value; return pending.pitch;
+        case 0x18: if (write) pending.offset = value; return pending.offset;
+        case 0x1c:
+            if (write) {
+                pending.enable = value & 1;
+#if PPC_BOARD && PPC_PAULA_HDMI
+                if (!pending.enable) { paulaHdmiGuestDisplay(0); }
+#endif
+                seq++;
+                active = pending;
+                seq++;
+            }
+            return active.enable;
+        case 0x20: case 0x24: case 0x28: case 0x2c: case 0x30: case 0x34: case 0x38:
+            if (write) draw[((offset & 0xfc) - 0x20) / 4] = value;
+            return draw[((offset & 0xfc) - 0x20) / 4];
+        case 0x3c:
+            if (write) {
+                static uint32_t count;
+                draw_ok = drawing(value);
+                /* a sign of life in the log: at 1, 2, 4, ... operations */
+                if (draw_ok && !(count & (count + 1)))
+                    kprintf("[RTG] drawing: operation %d (%d: %d bytes x %d rows)\n", count + 1, value, draw[DRAW_BYTES], draw[DRAW_ROWS]);
+                count += draw_ok;
+            }
+            return draw_ok;
+        case 0x40:
+            /* diagnostics of the driver built with DRAW_STATS: a code for each call it left to the software */
+            if (write) {
+                static uint32_t codes[32], counts[32];
+                int i = 0;
+                while (i < 31 && counts[i] && codes[i] != value) i++;
+                codes[i] = value;
+                if (!(counts[i] & (counts[i] + 1)))
+                    kprintf("[RTG] software: code %08x, %d times\n", value, counts[i] + 1);
+                counts[i]++;
+            }
+            return 0;
+        case 0x44:
+            if (write) { command_address = value; }
+            return command_address;
+        case 0x48:
+            if (write) {
+                command_bytes = value;
+#if PPC_V3D
+                command_status = rtg3dV3dExecute(command_address, value, PPCMMUHostAddress, pages);
+#else
+                /* runs on the PPC core; move to a worker core when measured. */
+                /*
+                    This runs in the middle of translated PPC code, whose exception entry keeps v0-v7, v16-v19 and
+                    v27-v31 only. The rasterizer computes in floating point: the compiler takes v20-v26 for it and
+                    the host FPSR collects exception flags which translated code would read as its own.
+                */
+                uint64_t keep[16], fpsr, fpcr;
+                __asm__ volatile("stp q20, q21, [%2]\n stp q22, q23, [%2, #32]\n stp q24, q25, [%2, #64]\n str q26, [%2, #96]\n"
+                                 "mrs %0, FPSR\n mrs %1, FPCR" : "=&r"(fpsr), "=&r"(fpcr) : "r"(keep) : "memory");
+                __asm__ volatile("msr FPCR, xzr");      /* round to nearest for the rasterizer, whatever the guest has set */
+                command_status = rtg3dExecute(command_address, value, PPCMMUHostAddress, pages);
+                __asm__ volatile("ldp q20, q21, [%0]\n ldp q22, q23, [%0, #32]\n ldp q24, q25, [%0, #64]\n ldr q26, [%0, #96]\n"
+                                 "msr FPSR, %1\n msr FPCR, %2" : : "r"(keep), "r"(fpsr), "r"(fpcr) : "v20", "v21", "v22", "v23", "v24", "v25", "v26");
+#endif
+            }
+            return command_bytes;
+        case 0x4c: return command_status;
+        case 0x50:
+            if (write) { query_selector = value; }
+#if PPC_V3D
+            return rtg3dV3dQuery(query_selector);
+#else
+            return rtg3dQuery(query_selector);
+#endif
+    }
+    return 0;
+}
+
+void RTGReset(void)
+{
+#if PPC_BOARD && PPC_PAULA_HDMI
+    paulaHdmiGuestDisplay(0);
+#endif
+#if PPC_V3D
+    rtg3dV3dReset();
+#else
+    rtg3dReset();
+#endif
+    command_address = command_bytes = command_status = query_selector = 0;
+    seq++;
+    active.enable = pending.enable = 0;
+    seq++;
+}
+
+static uint64_t now_us(void)
+{
+    uint64_t count, freq;
+    asm volatile("mrs %0, CNTPCT_EL0" : "=r"(count));
+    asm volatile("mrs %0, CNTFRQ_EL0" : "=r"(freq));
+    return count / (freq / 1000000);
+}
+
+/* On the core of the 68k while it is held. 0: nothing to show, the caller may sleep */
+int RTGFrame(void)
+{
+    static struct view shown;
+    static uint8_t *fb;
+    static uint32_t fb_pitch;
+    static uint64_t next;
+    struct view v;
+    uint32_t s, width, height, row;
+    uint64_t start;
+
+    do {
+        s = seq;
+        v = active;
+    } while ((s & 1) || s != seq);
+
+    if (!v.enable)
+        return 0;
+    start = now_us();
+    if (start < next)
+        return 1;
+
+    width = v.size >> 16;
+    height = v.size & 0xffff;
+    row = width * (v.depth / 8);
+
+    if (v.size != shown.size || v.depth != shown.depth)
+    {
+        struct Size sz = { width, height };
+        void *base = NULL;
+
+        shown = v;
+        fb = NULL;
+        if ((v.depth == 16 || v.depth == 32) && width >= 320 && width <= 1920 && height >= 200 && height <= 1200)
+        {
+            display_depth = v.depth;
+            init_display(sz, &base, &fb_pitch);
+            if (base && fb_pitch >= row)
+                fb = (uint8_t *)(0xffffff9000000000ULL + (uintptr_t)base);
+        }
+        kprintf("[RTG] %dx%d, %d bits: framebuffer %p, %d bytes per row\n", width, height, v.depth, base, fb_pitch);
+    }
+
+#if PPC_BOARD && PPC_PAULA_HDMI
+    paulaHdmiGuestDisplay(fb && v.pitch >= row &&
+        (uint64_t)v.offset + (uint64_t)(height - 1) * v.pitch + row <= (uint64_t)PAGES * 4096);
+#endif
+    if (fb && v.pitch >= row && (uint64_t)v.offset + (uint64_t)(height - 1) * v.pitch + row <= (uint64_t)PAGES * 4096)
+    {
+        for (uint32_t y = 0; y < height; y++)
+        {
+            uint32_t src = v.offset + y * v.pitch, left = row;
+            uint8_t *dst = fb + (uint64_t)y * fb_pitch;
+
+            while (left)
+            {
+                const uint8_t *page = pages[src >> 12];
+                uint32_t n = 4096 - (src & 4095);
+
+                if (n > left) n = left;
+                if (page)
+                    __builtin_memcpy(dst, page + (src & 4095), n);
+                src += n; dst += n; left -= n;
+            }
+        }
+    }
+
+    /* 60 frames a second at most, and no more than half of the time of this core */
+    s = now_us() - start;
+    next = start + (s > 8333 ? 2 * s : 16667);
+    return 1;
+}
+
+#endif /* PPC_BOARD */

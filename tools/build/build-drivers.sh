@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Run from the public root, with your AmigaOS 4 SDK and the Picasso96 card headers mounted.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+: "${SDK:?Set SDK to the OS4 SDK u directory}"
+: "${P96:?Set P96 to the directory containing boardinfo.h}"
+OUT=${OUT:-"$ROOT/build/artifacts"}
+mkdir -p "$OUT"
+CC=${PPC_CC:-powerpc-linux-gnu-gcc-15}
+LD=${PPC_LD:-powerpc-linux-gnu-ld}
+compile() {
+    "$CC" -std=gnu11 -O2 -Wall -mcpu=603e -msdata=none -ffreestanding -fno-builtin \
+        -fno-pic -fno-pie -fno-tree-loop-distribute-patterns -fno-stack-protector \
+        -fno-asynchronous-unwind-tables -D__amigaos4__ -D__AMIGAOS4__ -U__linux__ \
+        -DAPICALL= -DSD_EXPLICIT_SELF -DWIFI_EXPLICIT_SELF \
+        -I"$ROOT/firmware/include" -I"$ROOT/firmware/src/wifi" -I"$P96" \
+        -isystem "$SDK/base/Include/include_h" -isystem "$SDK/newlib-53.87/newlib/include" "$@"
+}
+G=$("$CC" -print-libgcc-file-name)
+link() { "$LD" -m elf32ppc -static --emit-relocs -T "$1" "$2" ${3:+"$3"} "$G" -o "$4"; }
+compile -c "$ROOT/drivers/sd/os4_device.c" -o "$OUT/sd.o"
+link "$ROOT/tools/build/os4.ld" "$OUT/sd.o" '' "$OUT/amigappc-sd.device"
+compile -c "$ROOT/drivers/net/os4_wifi.c" -o "$OUT/net.o"
+link "$ROOT/tools/build/os4.ld" "$OUT/net.o" '' "$OUT/amigappc-net.device"
+compile -c "$ROOT/drivers/net/wifistatus.c" -o "$OUT/wifistatus.o"
+link "$ROOT/tools/build/os4.ld" "$OUT/wifistatus.o" '' "$OUT/wifistatus"
+compile -c "$ROOT/drivers/rtg/card.c" -o "$OUT/rtg.o"
+link "$ROOT/drivers/rtg/os4.ld" "$OUT/rtg.o" '' "$OUT/AmigaPPCRTG.card"
+compile -c "$ROOT/drivers/warp3d/driver.c" -o "$OUT/warp3d.o"
+compile -c "$ROOT/drivers/warp3d/enc.c" -o "$OUT/enc.o"
+link "$ROOT/drivers/rtg/os4.ld" "$OUT/warp3d.o" "$OUT/enc.o" "$OUT/W3D_AmigaPPC.library"
+compile -Wno-deprecated-declarations -c "$ROOT/tests/rtg3d/w3dtest.c" -o "$OUT/w3dtest.o"
+link "$ROOT/tools/build/os4.ld" "$OUT/w3dtest.o" '' "$OUT/w3dtest"
+compile -c "$ROOT/tests/sd-driver/chipread.c" -o "$OUT/chipread.o"
+link "$ROOT/tools/build/os4.ld" "$OUT/chipread.o" '' "$OUT/chipread"
