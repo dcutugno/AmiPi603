@@ -7,7 +7,7 @@ mem HEX_ADDRESS [LENGTH] [FILE]; vmem HEX_ADDRESS [LENGTH] [FILE];
 mouse DX DY [BUTTON]; watch HEX_ADDRESS; acc; temp; eth;
 v3d [STEP] (9=status, 10=direct off, 11=direct on);
 paula-hdmi on|off|state|stats-reset|mode full|silent|observer-only;
-hdmi-tone on|off|state|takeover.
+hdmi-tone on|off|state|takeover; usb state (read-only controller/port/LUN snapshots).
 Paula enable takes a one-time 2 MiB Chip RAM snapshot. Audio features must
 be compiled in. The client uses system netcat (nc) for UDP transport;
 on macOS this uses the terminal's local network permission."""
@@ -42,7 +42,62 @@ def print_dma_mapping(d):
           f'dma_reg_phys=0x{(d[9]<<32)|d[10]:010x}')
     print(f'dma_legacy_reason={d[5]}:{reasons.get(d[5], "unknown")} dma_legacy_mask=0x{d[6]:08x}')
 try:
-    if cmd == 'paula-hdmi':
+    if cmd == 'usb':
+        if sys.argv[3:] != ['state']:
+            sys.exit('usb: state')
+        reasons = {0:'ok', 9:'snapshot-busy', 255:'build-disabled', 700:'waiting-for-board', 701:'worker-unavailable'}
+        results = ('ok','absent','range','io','timeout','stall','protocol','sense','unsupported','busy')
+        stages = {1:'dt',2:'arena-map',3:'pcie',4:'xhci',5:'enumeration',6:'lun-read'}
+        def usb_page(page):
+            reply = ask(b'U'+bytes([page]))
+            if reply is None or len(reply)!=512:
+                sys.exit('usb: no valid snapshot; firmware must support U')
+            v = struct.unpack('>128I', reply)
+            if v[0]!=1:
+                sys.exit('usb: unsupported snapshot version')
+            return v
+        v = usb_page(0)
+        reason = reasons.get(v[1], stages.get(v[1]//100,'unknown')+'-'+
+                             (results[v[1]%100] if v[1]%100<len(results) else 'unknown'))
+        states = ('off','reset','link','firmware','ready','failed')
+        print(f'usb phase={v[2]} reason={v[1]}:{reason} worker=1 read_only={v[29] if v[28] else 1}' + (f' guest_units={v[30]}' if v[28] else ''))
+        print(f'pcie={states[v[3]] if v[3]<len(states) else "unknown"} link=0x{v[4]:08x} '
+              f'xhci=0x{v[5]:04x} ports={v[6]}')
+        print(f'commands={v[7]} transfers={v[8]} errors={v[9]} stalls={v[10]} '
+              f'BOT_resets={v[11]} timeouts={v[12]} port_changes={v[13]}')
+        print(f'controller_resets={v[26]} sense_errors={v[27]} sd_checks={v[15]} sd_max_gap_us={v[16]}')
+        print(f'DMA physical=0x{(v[17]<<32)|v[18]:x} bus=0x{(v[19]<<32)|v[20]:x} bytes={v[21]} '
+              f'inbound_bus=0x{(v[22]<<32)|v[23]:x} inbound_bytes={(v[24]<<32)|v[25]}')
+        for port in range(1,min(v[14],16)+1):
+            w=usb_page(port)
+            if port>v[6] and not w[12]: continue
+            if w[1]==9:
+                print(f'port={port} snapshot-busy'); continue
+            print(f'port={port} connected={w[4]} speed={w[5]} VID:PID={w[6]:04x}:{w[7]:04x} '
+                  f'class=0x{w[8]:02x} configured={w[9]} generation={w[11]} root_port={w[12]} hub_port={w[13]}')
+            if w[126]==1:
+                enum_states=('off','pending','ready','backoff','failed')
+                enum_steps=('none','root-debounce','root-reset','root-reset-recovery','enable-slot',
+                    'address-device','get-device-8','evaluate-ep0','get-device-18','get-config-9',
+                    'get-config-full','hub-validate','set-configuration','get-hub-descriptor',
+                    'configure-hub-slot','port-power','power-good-wait','get-port-status',
+                    'clear-port-change','child-reset','child-reset-wait','child-reset-recovery',
+                    'configure-bulk','get-max-lun','child-debounce')
+                name=enum_steps[w[114]] if w[114]<len(enum_steps) else 'unknown'
+                state=enum_states[w[112]] if w[112]<len(enum_states) else 'unknown'
+                print(f'  enumeration={state} attempts={w[113]}/3 retry_ms={w[119]} '
+                      f'last_step={name} detail=0x{w[115]:08x} result={w[118]} cc={w[116]} cmd={w[117]} '
+                      f'failures={w[120]} attachment={w[121]}')
+                if w[122]:
+                    print(f'  hub_ports={w[122]} ttt={w[123]} mtt={w[124]} '
+                          f'power_good_ms={w[125]} status=control-poll')
+            if not w[9]: continue
+            for lun in range(min(w[10],16)):
+                a=16+6*lun; blocks=(w[a+1]<<32)|w[a+2]
+                print(f'  lun={lun} present={w[a]} blocks={blocks} block_bytes={w[a+3]} '
+                      f'capacity_bytes={blocks*w[a+3]} change={w[a+4]} sense=0x{w[a+5]:06x}')
+        sys.exit(0)
+    elif cmd == 'paula-hdmi':
         if len(sys.argv)==5 and sys.argv[3]=='mode' and sys.argv[4] in ('full','silent','observer-only'):
             action={'full':3,'silent':4,'observer-only':5}[sys.argv[4]]
         elif len(sys.argv)==4 and sys.argv[3] in ('off','on','state','stats-reset'):

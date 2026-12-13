@@ -471,8 +471,17 @@ void secondary_boot(void)
         if (globals.ppc_enable) {
             extern void SDWorker(void);
             extern void SDWorkerReady(int enabled);
-            if (async_log) SDWorkerReady(0);
+            if (async_log) {
+                SDWorkerReady(0);
+#if PPC_USB
+                extern void USBUnavailable(void); USBUnavailable();
+#endif
+            }
+#if PPC_USB
+            else { extern void USBWorker(void); USBWorker(); }
+#else
             else SDWorker();
+#endif
         }
 #endif
         if (async_log)
@@ -1563,6 +1572,9 @@ void boot(void *dtree)
             BPPCInit(initramfs_loc, (const uint8_t *)initramfs_loc + 524288,
                 dt_find_property(dt_find_node("/emu68"), "blizzard-ppc-trace") != NULL,
                 dt_find_property(dt_find_node("/emu68"), "sd-selftest") != NULL);
+#if PPC_USB
+            { extern void USBArm(void); USBArm(); }
+#endif
             initramfs_size = 524288;
         }
 #endif

@@ -3,6 +3,15 @@ project(Emu68 VERSION 1.1.0)
 set(PROJECT_VERSION 1.1.0-beta.2)
 
 option(ENABLE_DISASM "Enable disassembler" OFF)
+option(PPC_USB "Enable experimental Pi 4 USB block device (guest path unverified)" OFF)
+option(PPC_USB_READ_ONLY "Disable guest USB writes and cache flushes" OFF)
+if(PPC_USB_READ_ONLY)
+    add_compile_definitions(PPC_USB_READ_ONLY=1)
+endif()
+if(PPC_USB)
+    add_compile_definitions(PPC_USB=1)
+endif()
+
 option(PPC_V3D "Enable the Pi 4 V3D backend and console experiments in PPC_BOARD builds" OFF)
 if(PPC_V3D)
     add_compile_definitions(PPC_V3D=1)
@@ -283,6 +292,9 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
         list(APPEND TARGET_FILES src/raspi/topaz.c)
         list(APPEND TARGET_FILES src/raspi/genet.c)
         list(APPEND TARGET_FILES src/raspi/rc.c)
+        set_source_files_properties(src/usb/usb_pcie.c src/usb/usb_xhci.c src/usb/usb_storage.c
+            src/usb/usb_port.c src/usb/usb_dt.c src/usb/usb_diag.c src/usb/usb_mailbox.c src/usb/usb_pi.c
+            PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only;-fno-builtin")
         list(APPEND TARGET_FILES src/raspi/hdmi_audio.c src/raspi/hdmi_audio_signal.c src/raspi/hdmi_audio_dma.c)
         list(APPEND TARGET_FILES src/raspi/paula_model.c src/raspi/paula_filter.c src/raspi/paula_hdmi.c src/raspi/audio_perf.c)
         set_source_files_properties(src/raspi/paula_model.c src/raspi/paula_filter.c src/raspi/paula_hdmi.c src/raspi/audio_perf.c
@@ -372,6 +384,14 @@ if (${VARIANT} IN_LIST SUPPORTED_VARIANTS)
                 src/boards/z2ram.c
                 src/boards/emu68rom.c
                 src/boards/blizzardppc.c
+                src/usb/usb_pcie.c
+                src/usb/usb_xhci.c
+                src/usb/usb_storage.c
+                src/usb/usb_dt.c
+                src/usb/usb_diag.c
+                src/usb/usb_mailbox.c
+                src/usb/usb_pi.c
+                src/usb/usb_port.c
                 src/boards/sdcard.c
                 src/boards/rtg.c
                 src/boards/rtg3d.c

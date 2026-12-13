@@ -67,6 +67,8 @@ struct ExecIFace {
     void (*CopyMem)(struct ExecIFace *, const void *, void *, ULONG);
     BOOL (*LockMem)(struct ExecIFace *, APTR, ULONG);
     void (*UnlockMem)(struct ExecIFace *, APTR, ULONG);
+    void (*Cause)(struct ExecIFace *, struct Interrupt *);
+    int8_t (*DoIO)(struct ExecIFace *, struct IORequest *);
 };
 struct DateStamp { LONG ds_Days,ds_Minute,ds_Tick; };
 struct RDArgs { int unused; };

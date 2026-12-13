@@ -1,5 +1,28 @@
 # Release notes
 
+## 0.2.0 — USB storage and a larger software TLB (preview)
+
+Source and two sets of prebuilt artifacts: `AmiPi603-0.2.0-ntsc.zip` and `AmiPi603-0.2.0-pal.zip` (they differ only in the Paula clock of the HDMI audio copy). As before, no Raspberry Pi, Cypress, Kickstart or AmigaOS files are included.
+
+### New
+
+- **USB storage.** FAT32 flash drives on the Raspberry Pi's USB-A ports appear on the Workbench under their own label, through the new native `amigappc-usb.device` and the OS4 mounter. Reading, writing, removal and reinsertion while AmigaOS runs. See [USB.md](USB.md).
+- **Faster memory-heavy programs.** The emulated 603e software TLB now covers 128 MiB of data pages (was 16 MiB) and 16 MiB of code pages, and the JIT drops dead integer flag updates and unrolls short copy loops. In our MMU benchmark, page-scattered access over 32 MiB became 12 to 79 times faster; GLQuake demo1 went from 33.3 to 34.9 fps.
+- **Updating without reinstalling.** `tools/mkcard/amipi603-update-boot.py` updates the firmware on an existing card from your computer, and the `Update-AmiPi603` script in the artifacts updates the AmigaOS drivers; AmigaOS and your settings stay. See [INSTALL.md](INSTALL.md#updating-an-existing-card).
+- **Card builder.** Installs `amigappc-usb.device`; no longer leaves the Extras Installer icon in the dock, which made AmiDock complain at every boot.
+
+### Verified on the reference machine (Amiga 1200, PiStorm32-lite, Raspberry Pi 4, NTSC)
+
+- USB: one 2 GB FAT32 stick behind the Pi's internal hub; mounting, 32 MiB read and write with identical read-back, hot-plug.
+- MMU benchmark (15 cases, 10 trials each) and GLQuake on the 0.2.0 configuration; all benchmark data checks passed.
+
+### Not yet verified
+
+- Other USB sticks, card readers, superfloppy and 4K-sector media, USB hubs.
+- Memory allocation timing: one benchmark case (alloc/free pairs) was slower on the 0.2.0 build in one boot; it varies widely between boots and is under investigation.
+- Everything listed as not verified for 0.1.0 below.
+
+
 ## 0.1.0 — first public release (preview)
 
 Source and two sets of prebuilt artifacts: `AmiPi603-0.1.0-ntsc.zip` and `AmiPi603-0.1.0-pal.zip`. They differ only in the Paula clock used for the HDMI audio copy. Each archive holds the firmware image, the `emu68` overlay, the minirom, the AmigaOS 4.1 drivers and two test programs, with SHA-256 sums. No Raspberry Pi, Cypress, Kickstart or AmigaOS files are included; the card builder fetches the Raspberry Pi and Cypress files on your machine and takes AmigaOS and the Kickstart from your own copies.

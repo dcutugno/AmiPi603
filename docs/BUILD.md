@@ -33,7 +33,7 @@ sh tools/build/build-firmware.sh                     # NTSC Amiga, Paula copy st
 PAULA_CLOCK=3546895 sh tools/build/build-firmware.sh # PAL Amiga
 ```
 
-The script holds the exact configuration of the reference hardware (PowerPC 603e in system mode, Blizzard PPC board model with 512 MB, software TLB 8 x 512, V3D, HDMI audio, Paula copy) and writes `build/artifacts/AmiPi603.img` and `emu68.dtbo`. It refuses to produce an image with embedded Wi-Fi files.
+The script holds the exact configuration of the reference hardware (PowerPC 603e in system mode, Blizzard PPC board model with 512 MB, software TLB of 8 ways with 4096 data and 512 instruction sets, USB storage, V3D, HDMI audio, Paula copy) and writes `build/artifacts/AmiPi603.img` and `emu68.dtbo`. It refuses to produce an image with embedded Wi-Fi files.
 
 `3579545` is the NTSC Paula clock, matching the reference A1200. Use `3546895` for PAL. Do not select a clock merely from the HDMI monitor refresh rate. `AUTOSTART=OFF sh tools/build/build-firmware.sh` builds the manual variant, enabled later through the console. Record the clock and autostart setting in each artifact's release metadata. The feature flags above include the HDMI sink, listen-only Paula path and V3D backend.
 

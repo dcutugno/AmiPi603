@@ -38,6 +38,11 @@
 #define PPC_FLAG_OPT            0
 #endif
 
+/* Experiment: increase the default PPC unroll limit for short counted word streams. */
+#ifndef PPC_STREAM_UNROLL
+#define PPC_STREAM_UNROLL       0
+#endif
+
 /* Set 1 to return the NaN PowerPC returns (first NaN operand, quiet), costs few instructions per FPU operation */
 #ifndef PPC_NAN_PROPAGATION
 #define PPC_NAN_PROPAGATION     0
@@ -67,6 +72,11 @@
 /* Model of the Blizzard PPC board (src/boards/blizzardppc.c); needs PPC_SYSTEM_MODE, PPC_BRIDGE and a PiStorm variant */
 #ifndef PPC_BOARD
 #define PPC_BOARD 0
+#endif
+
+// Experimental USB block backend; remains OFF until hardware acceptance.
+#ifndef PPC_USB
+#define PPC_USB 0
 #endif
 
 // Stage B diagnostic HDMI0 audio. No code/state/hooks in disabled builds.
@@ -151,6 +161,19 @@
 #endif
 #if PPC_TLB_SETS_LOG2 < 5 || PPC_TLB_SETS_LOG2 > 12
 #error PPC_TLB_SETS_LOG2_must_be_between_5_and_12
+#endif
+
+/* The data TLB uses PPC_TLB_SETS_LOG2. Instruction coverage can be tuned independently. */
+#ifndef PPC_ITLB_SETS_LOG2
+#define PPC_ITLB_SETS_LOG2      PPC_TLB_SETS_LOG2
+#endif
+#if PPC_ITLB_SETS_LOG2 < 5 || PPC_ITLB_SETS_LOG2 > 12
+#error PPC_ITLB_SETS_LOG2_must_be_between_5_and_12
+#endif
+
+/* Track loaded slots per 603e congruence class to reduce the cost of tlbie on expanded TLBs. */
+#ifndef PPC_TLB_SPARSE_INVALIDATE
+#define PPC_TLB_SPARSE_INVALIDATE 0
 #endif
 
 /* Processor version reported in system mode: 603e as modelled by QEMU "603e" */

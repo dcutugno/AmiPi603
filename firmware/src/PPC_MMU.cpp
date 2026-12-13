@@ -73,10 +73,25 @@ struct TLBEntry {
     uint32_t rpa;       /* As RPA: RPN, R, C, WIMG, PP */
 };
 
-static constexpr uint32_t TLB_SETS = 1u << PPC_TLB_SETS_LOG2;
-static TLBEntry tlb[2][TLB_SETS][PPC_TLB_WAYS];   /* [instruction][set][way] */
-static uint8_t tlb_victim[2][TLB_SETS];           /* Way reported in SRR1[WAY] on the next miss */
+static constexpr uint32_t DTLB_SETS = 1u << PPC_TLB_SETS_LOG2;
+static constexpr uint32_t ITLB_SETS = 1u << PPC_ITLB_SETS_LOG2;
+/* Consecutive banks keep reset and the victim index common. Both offsets preserve the low five class bits. */
+static TLBEntry tlb[DTLB_SETS + ITLB_SETS][PPC_TLB_WAYS];
+static uint8_t tlb_victim[DTLB_SETS + ITLB_SETS];
 uint32_t ppc_itlb_generation[32];
+
+static inline uint32_t tlbSet(uint32_t ea, bool instr)
+{
+    const uint32_t page = ea >> 12;
+    return instr ? DTLB_SETS + (page & (ITLB_SETS - 1)) : page & (DTLB_SETS - 1);
+}
+
+#if PPC_TLB_SPARSE_INVALIDATE
+/* One bit covers the same relative slot in both banks. Replacements can leave extra bits until tlbie. */
+static constexpr unsigned TLB_MAX_SETS = DTLB_SETS > ITLB_SETS ? DTLB_SETS : ITLB_SETS;
+static constexpr unsigned TLB_CLASS_WORDS = ((TLB_MAX_SETS / 32) * PPC_TLB_WAYS + 63) / 64;
+static uint64_t tlb_loaded[32][TLB_CLASS_WORDS];
+#endif
 
 struct Access {
     uint32_t pa;
@@ -150,15 +165,15 @@ static int translate(struct PPCState *ctx, uint32_t ea, int kind, Access *a)
         return -1;
     }
 
-    const uint32_t set = (ea >> 12) & (TLB_SETS - 1);
+    const uint32_t set = tlbSet(ea, instr);
     const uint32_t cmp = 0x80000000 | (vsid << 7) | ((ea >> 22) & 0x3f);
     const uint32_t epn = ea & 0x0ffff000;
-    uint32_t way = tlb_victim[instr][set];
+    uint32_t way = tlb_victim[set];
     TLBEntry *e = nullptr;
 
     for (uint32_t w=0; w < PPC_TLB_WAYS; w++) {
-        if (tlb[instr][set][w].cmp == cmp && tlb[instr][set][w].epn == epn) {
-            e = &tlb[instr][set][w];
+        if (tlb[set][w].cmp == cmp && tlb[set][w].epn == epn) {
+            e = &tlb[set][w];
             way = w;
         }
     }
@@ -175,7 +190,7 @@ static int translate(struct PPCState *ctx, uint32_t ea, int kind, Access *a)
         /* A store to a page with C clear takes the store miss again, software has to set C and reload the entry */
         if (kind != WRITE || (e->rpa & 0x80))
         {
-            tlb_victim[instr][set] = (way + 1) % PPC_TLB_WAYS;
+            tlb_victim[set] = (way + 1) % PPC_TLB_WAYS;
             a->pa = (e->rpa & 0xfffff000) | (ea & 0xfff);
             a->span = SZ_4K;
             a->writable = can_write && (e->rpa & 0x80);
@@ -367,7 +382,7 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
     }
 #endif
     const uint32_t arg = ctx->MMU_ARG;
-    const uint32_t set = (arg >> 12) & (TLB_SETS - 1);
+    const uint32_t tlbClass = (arg >> 12) & 31;
 
 #if PPC_PERF
     if (op < 7) ppc_perf[op]++;
@@ -376,25 +391,35 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
     switch (op)
     {
         case MMU_OP_TLBIE:
-#if PPC_TLB_SETS_LOG2 > 5
-            /* tlbie still addresses a 603e class, not an expanded host set: every set congruent modulo 32 */
-            for (uint32_t bank = set & 31; bank < TLB_SETS; bank += 32)
-                for (uint32_t w = 0; w < PPC_TLB_WAYS; w++) {
-                    dropDataEntry(ctx, &tlb[0][bank][w]);
-                    dropCodeEntry(ctx, &tlb[1][bank][w]);
+#if PPC_TLB_SPARSE_INVALIDATE
+            for (unsigned word = 0; word < TLB_CLASS_WORDS; word++) {
+                uint64_t &loaded = tlb_loaded[tlbClass][word];
+                for (uint64_t bits = loaded; bits; bits &= bits - 1) {
+                    const unsigned slot = word * 64 + __builtin_ctzll(bits);
+                    const unsigned bank = (slot / PPC_TLB_WAYS) * 32 + tlbClass;
+                    const unsigned way = slot % PPC_TLB_WAYS;
+                    if (bank < DTLB_SETS)
+                        dropDataEntry(ctx, &tlb[bank][way]);
+                    if (bank < ITLB_SETS)
+                        dropCodeEntry(ctx, &tlb[DTLB_SETS + bank][way]);
                 }
-#else
-            for (int w=0; w < PPC_TLB_WAYS; w++) {
-                dropDataEntry(ctx, &tlb[0][set][w]);
-                dropCodeEntry(ctx, &tlb[1][set][w]);
+                loaded = 0;
             }
+#else
+            /* A 603e tlbie names one class in both TLBs, irrespective of their host sizes. */
+            for (uint32_t bank = tlbClass; bank < DTLB_SETS; bank += 32)
+                for (auto &entry : tlb[bank])
+                    dropDataEntry(ctx, &entry);
+            for (uint32_t bank = tlbClass; bank < ITLB_SETS; bank += 32)
+                for (auto &entry : tlb[DTLB_SETS + bank])
+                    dropCodeEntry(ctx, &entry);
 #endif
             /*
                 System-mode units stop at page boundaries. One generation per set therefore guards both lookup
                 paths, including blocks whose ITLB entry was replaced, without lists or a global epoch change.
                 Fetch mappings are removed on replacement too, so only resident entries need unmapping here.
             */
-            if (++ppc_itlb_generation[set & 31] == 0) {
+            if (++ppc_itlb_generation[tlbClass] == 0) {
                 /* On wrap, the global epoch prevents an old generation from becoming current again. */
                 invalidateCode();
             }
@@ -404,13 +429,14 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
         case MMU_OP_TLBLI:
         {
             const int instr = op == MMU_OP_TLBLI;
+            const uint32_t set = tlbSet(arg, instr);
             /* The 603e takes the way from SRR1[WAY] as set by the miss. With more ways than two the choice is ours */
-            const uint32_t way = PPC_TLB_WAYS == 2 ? (ctx->SRR1 >> 17) & 1 : tlb_victim[instr][set];
+            const uint32_t way = PPC_TLB_WAYS == 2 ? (ctx->SRR1 >> 17) & 1 : tlb_victim[set];
             const TLBEntry entry = { instr ? ctx->ICMP : ctx->DCMP, arg & 0x0ffff000, ctx->RPA };
 
             for (uint32_t w=0; w < PPC_TLB_WAYS; w++)
             {
-                TLBEntry *e = &tlb[instr][set][w];
+                TLBEntry *e = &tlb[set][w];
 
                 if (w == way || (e->cmp == entry.cmp && e->epn == entry.epn)) {
                     /* Another page for an address with translated code: the blocks are of the old page */
@@ -421,7 +447,7 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
                         the same address coming back later with another page: its units are verified again.
                     */
                     if (instr && e->cmp && (e->cmp != entry.cmp || e->epn != entry.epn) &&
-                        ++ppc_itlb_generation[set & 31] == 0)
+                        ++ppc_itlb_generation[tlbClass] == 0)
                         invalidateCode();
                     if (instr)
                         dropCodeEntry(ctx, e);
@@ -430,8 +456,13 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
                 }
             }
 
-            tlb[instr][set][way] = entry;
-            tlb_victim[instr][set] = (way + 1) % PPC_TLB_WAYS;
+            tlb[set][way] = entry;
+#if PPC_TLB_SPARSE_INVALIDATE
+            const unsigned bank = instr ? set - DTLB_SETS : set;
+            const unsigned slot = (bank / 32) * PPC_TLB_WAYS + way;
+            tlb_loaded[tlbClass][slot / 64] |= uint64_t(1) << (slot % 64);
+#endif
+            tlb_victim[set] = (way + 1) % PPC_TLB_WAYS;
 
             /*
                 The handler is about to return to the access which missed. Map the page for it now, as the abort
@@ -784,7 +815,7 @@ void PPCMMUDescribe(struct PPCState *ctx, uint32_t ea)
     }
     for (int instr=0; instr < 2; instr++)
         for (int w=0; w < PPC_TLB_WAYS; w++) {
-            const TLBEntry &e = tlb[instr][(ea >> 12) & (TLB_SETS - 1)][w];
+            const TLBEntry &e = tlb[tlbSet(ea, instr)][w];
             kprintf("[PPC]   %cTLB way %d: cmp=%08x epn=%08x rpa=%08x\n", instr ? 'I' : 'D', w, e.cmp, e.epn, e.rpa);
         }
     for (int i=0; i < 4; i++)
@@ -821,6 +852,9 @@ void PPCMMUReset(struct PPCState *ctx, bool tlb)
     if (tlb) {
         bzero(Emu68::PPC::tlb, sizeof(Emu68::PPC::tlb));
         bzero(tlb_victim, sizeof(tlb_victim));
+#if PPC_TLB_SPARSE_INVALIDATE
+        bzero(tlb_loaded, sizeof(tlb_loaded));
+#endif
     }
 
     unmapRange(ROOT_REAL, 0, PIN_START);

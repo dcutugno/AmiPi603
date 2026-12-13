@@ -5,6 +5,7 @@ This is an independent implementation of the persistent installer operations.
 No supplied installer code is executed; all copied payloads come from the disc.
 """
 from pathlib import Path
+import re
 import shutil
 import struct
 
@@ -33,6 +34,16 @@ def startup_preferences(data):
     return bytes(result)
 
 
+def without_extras_installer(xml):
+    """Drop the dock entry for the Extras Installer: InstallExtras is not installed, AmiDock would ask at every boot."""
+    entry = re.compile(rb'\s*<dict>\s*<key>Name</key>\s*<string>[^<]*</string>\s*<key>FileName</key>\s*'
+                       rb'<string>SYS:Utilities/InstallExtras/[^<]*</string>.*?</dict>', re.S)
+    result, count = entry.subn(b'', xml)
+    if count > 1:
+        raise ValueError('more than one Extras Installer entry in the dock preferences')
+    return result
+
+
 def prepare(disc, destination):
     """Create a fresh installed root, before official updates and project files."""
     destination = Path(destination)
@@ -48,6 +59,8 @@ def prepare(disc, destination):
         ('Workbench.prefs', 'Prefs/Env-Archive/Sys/Workbench.prefs'),
     ):
         copy_file(locate(files, origin), locate(destination, target, required=False))
+    dock = locate(destination, 'Prefs/Env-Archive/Sys/AmiDock.amiga.com.xml')
+    dock.write_bytes(without_extras_installer(dock.read_bytes()))
     wb = startup_preferences(locate(files, 'wbstartup.prefs').read_bytes())
     locate(destination, 'Prefs/Env-Archive/Sys/wbstartup.prefs', required=False).write_bytes(wb)
     # The CD removes active monitors; the original Storage/Monitors set remains.

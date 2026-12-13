@@ -6,7 +6,7 @@
 #pragma once
 #include "config.h"
 
-#if (PPC_BOARD && PPC_V3D) || defined(V3D_HOST_TEST)
+#if (PPC_BOARD && (PPC_V3D || PPC_USB)) || defined(V3D_HOST_TEST)
 // Covers the entire property transaction, including filling and reading its buffer.
 extern unsigned rpi_mailbox_lock;
 

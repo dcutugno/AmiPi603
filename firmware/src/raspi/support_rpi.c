@@ -247,13 +247,13 @@ void vkprintf(const char * restrict format, va_list args)
 
 /*----------------------------------------------------------------------------*/
 
-#if PPC_BOARD && PPC_V3D
+#if PPC_BOARD && (PPC_V3D || PPC_USB)
 unsigned rpi_mailbox_lock;
 #endif
 
 static int mailboxBegin(void)
 {
-#if PPC_BOARD && PPC_V3D
+#if PPC_BOARD && (PPC_V3D || PPC_USB)
     uint64_t start, now, frequency;
     __asm__ volatile("mrs %0, CNTPCT_EL0" : "=r"(start));
     __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(frequency));

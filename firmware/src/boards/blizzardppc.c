@@ -556,6 +556,9 @@ static uint32_t ncr_access(uint32_t offset, int size, int write, uint32_t value)
 #endif
 
 /* Access to 0xf00000-0xf7ffff which is not served by mapped memory. Big-endian value at the address */
+#if PPC_USB
+extern uint32_t USBPort(uint32_t,int,int,uint32_t);
+#endif
 static uint32_t board_access(uint32_t addr, int size, int write, uint32_t value, int from_ppc)
 {
     const uint32_t offset = addr & 0x7ffff;
@@ -566,6 +569,10 @@ static uint32_t board_access(uint32_t addr, int size, int write, uint32_t value,
         /* /emu68/rtg-off, /emu68/net-off: the port is not there, the driver of the guest does not load */
         if (!from_ppc || ((offset & 0xff00) == 0x0100 && port_off[0]) || ((offset & 0xff00) == 0x0200 && port_off[1]))
             return 0;
+#if PPC_USB
+        /* 0000 SD, 0100 RTG, 0200 Wi-Fi; 0300 was an unused SD alias. */
+        if ((offset & 0xff00) == 0x0300) return USBPort(offset,size,write,value);
+#endif
         return (offset & 0xff00) == 0x0100 ? RTGPort(offset, size, write, value) :
                (offset & 0xff00) == 0x0200 ? WiFiPort(offset, size, write, value) : SDPort(offset, size, write, value);
     }

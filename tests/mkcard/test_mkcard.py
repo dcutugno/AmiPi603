@@ -89,7 +89,10 @@ class CardTests(unittest.TestCase):
             with self.subTest(install_mb=install_mb):
                 self.check_complete_image(install_mb)
 
-    def check_complete_image(self, install_mb, with_updates=False):
+    def test_legacy_artifacts_without_usb(self):
+        self.check_complete_image(0, with_usb=False)
+
+    def check_complete_image(self, install_mb, with_updates=False, with_usb=True):
         from pyfatfs.PyFatFS import PyFatFS
         from amitools.tools import xdftool
         with tempfile.TemporaryDirectory() as tmp:
@@ -98,6 +101,8 @@ class CardTests(unittest.TestCase):
             artifacts.mkdir(); boot.mkdir()
             for name in (*m.DRIVERS, 'AmiPi603.img', 'emu68.dtbo'):
                 (artifacts / name).write_bytes(('synthetic ' + name).encode())
+            if with_usb:
+                (artifacts / m.USB_DRIVER).write_bytes(b'synthetic USB native device')
             (artifacts / 'minirom.bin').write_bytes(b'\x11\x11synthetic minirom')
             (tmp / 'kick.rom').write_bytes(bytes(512 * 1024))
             pins = copy.deepcopy(m.firmware_fetch.PINS)
@@ -214,6 +219,8 @@ class CardTests(unittest.TestCase):
                 self.assertLess(parts[0][2], parts[1][1])
             updated_layout = b';\n; Update 1\nMODULE Kickstart/mounter.library\n' if with_updates else b''
             expected_files = [(target, (artifacts / name).read_bytes()) for name, target in m.DRIVERS.items()]
+            if with_usb:
+                expected_files += [('Kickstart/' + m.USB_DRIVER, b'synthetic USB native device')]
             if with_updates:
                 expected_files += [('Libs/version.library', b'$VER: version.library 53.21 (fixture)\0'),
                                    ('S/Startup-Sequence', b'classic startup\n' + m.FIRST_BOOT_SCREEN.encode() + b'IPrefs\n'),
@@ -224,7 +231,7 @@ class CardTests(unittest.TestCase):
             for relative, expected in expected_files + [('Kickstart/amigappc-sd.device', (artifacts / 'amigappc-sd.device').read_bytes()),
                     ('Devs/NetInterfaces/AmigaPPCNet', b'device=amigappc-net.device\nunit=0\nconfigure=dhcp\n'),
                     ('Prefs/Env-Archive/Warp3D/HWDriver', b'W3D_AmigaPPC.library\n'),
-                    ('Kickstart/KickLayout-A1200', b'MODULE Kickstart/A1200/scsi.device_ppc.kmod\nMODULE Kickstart/amigappc-sd.device\n' + updated_layout),
+                    ('Kickstart/KickLayout-A1200', b'MODULE Kickstart/A1200/scsi.device_ppc.kmod\nMODULE Kickstart/amigappc-sd.device\n' + updated_layout + (b'MODULE Kickstart/amigappc-usb.device\n' if with_usb else b'')),
                     ('Kickstart/diskboot.config', b'example.device 1 1\namigappc-sd.device 1 1\n')]:
                 extracted = tmp / 'readback'
                 with contextlib.redirect_stdout(io.StringIO()):
@@ -252,6 +259,18 @@ class CardTests(unittest.TestCase):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 m.main(args)
             self.assertFalse(image.exists())
+
+    def test_dock_without_extras_installer(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/mkcard'))
+        import os4_install
+        entry = lambda name, path: (b'\n\t\t\t<dict>\n\t\t\t\t<key>Name</key>\n\t\t\t\t<string>' + name +
+            b'</string>\n\t\t\t\t<key>FileName</key>\n\t\t\t\t<string>' + path +
+            b'</string>\n\t\t\t\t<key>DndAtOnce</key>\n\t\t\t\t<bool>FALSE</bool>\n\t\t\t</dict>')
+        keep = entry(b'Shell', b'SYS:System/Shell') + entry(b'Separator', b'SYS:Utilities/Dockies/Separator.docky')
+        xml = b'<array>' + entry(b'Extras Installer', b'SYS:Utilities/InstallExtras/Extras Installer') + keep + b'</array>'
+        self.assertEqual(os4_install.without_extras_installer(xml), b'<array>' + keep + b'</array>')
+        self.assertEqual(os4_install.without_extras_installer(b'<array>' + keep + b'</array>'), b'<array>' + keep + b'</array>')
 
     def test_iso_names_and_bounds(self):
         with tempfile.TemporaryDirectory() as tmp:

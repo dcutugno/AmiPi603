@@ -1,0 +1,61 @@
+.KEY SYSTEM/K
+.BRA {
+.KET }
+.DEF SYSTEM "SYS:"
+; SPDX-License-Identifier: MPL-2.0
+; Update-AmiPi603: install the AmiPi603 drivers from this folder into an installed AmigaOS 4.1,
+; without reinstalling the system. Run it from the folder that holds the drivers:
+;   CD <folder>
+;   Execute Update-AmiPi603
+; The first run copies the drivers in place to SYS:AmiPi603-backup/; later runs keep that copy. Turn the Amiga off and on afterwards.
+FailAt 21
+If NOT EXISTS amigappc-sd.device
+  Echo "Run this script from the folder with the AmiPi603 drivers (CD there first)."
+  Quit 20
+EndIf
+If NOT EXISTS {SYSTEM}Kickstart/KickLayout-A1200
+  Echo "No Kickstart/KickLayout-A1200 on {SYSTEM} not an AmiPi603 system."
+  Quit 20
+EndIf
+; Back up once: the folder keeps the drivers from before the first update.
+If NOT EXISTS {SYSTEM}AmiPi603-backup
+  MakeDir >NIL: {SYSTEM}AmiPi603-backup
+  If EXISTS {SYSTEM}Kickstart/amigappc-sd.device
+    Copy {SYSTEM}Kickstart/amigappc-sd.device {SYSTEM}AmiPi603-backup/ QUIET
+  EndIf
+  If EXISTS {SYSTEM}Kickstart/amigappc-usb.device
+    Copy {SYSTEM}Kickstart/amigappc-usb.device {SYSTEM}AmiPi603-backup/ QUIET
+  EndIf
+  If EXISTS {SYSTEM}Libs/Picasso96/AmigaPPCRTG.card
+    Copy {SYSTEM}Libs/Picasso96/AmigaPPCRTG.card {SYSTEM}AmiPi603-backup/ QUIET
+  EndIf
+  If EXISTS {SYSTEM}Libs/Warp3D/HWDrivers/W3D_AmigaPPC.library
+    Copy {SYSTEM}Libs/Warp3D/HWDrivers/W3D_AmigaPPC.library {SYSTEM}AmiPi603-backup/ QUIET
+  EndIf
+  If EXISTS {SYSTEM}Devs/Networks/amigappc-net.device
+    Copy {SYSTEM}Devs/Networks/amigappc-net.device {SYSTEM}AmiPi603-backup/ QUIET
+  EndIf
+  If EXISTS {SYSTEM}C/wifistatus
+    Copy {SYSTEM}C/wifistatus {SYSTEM}AmiPi603-backup/ QUIET
+  EndIf
+  If EXISTS {SYSTEM}Kickstart/KickLayout-A1200
+    Copy {SYSTEM}Kickstart/KickLayout-A1200 {SYSTEM}AmiPi603-backup/ QUIET
+  EndIf
+EndIf
+Copy amigappc-sd.device {SYSTEM}Kickstart/ QUIET
+Copy AmigaPPCRTG.card {SYSTEM}Libs/Picasso96/ QUIET
+Copy W3D_AmigaPPC.library {SYSTEM}Libs/Warp3D/HWDrivers/ QUIET
+Copy amigappc-net.device {SYSTEM}Devs/Networks/ QUIET
+Copy wifistatus {SYSTEM}C/ QUIET
+If EXISTS amigappc-usb.device
+  Copy amigappc-usb.device {SYSTEM}Kickstart/ QUIET
+  Search >NIL: {SYSTEM}Kickstart/KickLayout-A1200 "MODULE Kickstart/amigappc-usb.device"
+  If WARN
+    ; the empty line first: the file may not end with a line break
+    Echo "" >>{SYSTEM}Kickstart/KickLayout-A1200
+    Echo "MODULE Kickstart/amigappc-usb.device" >>{SYSTEM}Kickstart/KickLayout-A1200
+    Echo "Added the USB driver to Kickstart/KickLayout-A1200."
+  EndIf
+EndIf
+Echo "AmiPi603 drivers updated; the previous ones are in {SYSTEM}AmiPi603-backup/."
+Echo "Turn the Amiga off and on to load them."

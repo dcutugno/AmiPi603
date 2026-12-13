@@ -37,6 +37,9 @@
 #if PPC_FLAG_OPT
 #include <emu68/ppc/flag_liveness.hpp>
 #endif
+#if PPC_SYSTEM_MODE && PPC_STREAM_UNROLL
+#include <emu68/ppc/stream_loop.hpp>
+#endif
 
 namespace Emu68::PPC {
 
@@ -1703,6 +1706,9 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
 
     int inner_loop_length = 0;
     int inner_loop_limit = 0;
+#if PPC_SYSTEM_MODE && PPC_STREAM_UNROLL
+    StreamLoop stream;
+#endif
 
     while (break_loop == FALSE && soft_break == FALSE && local_translator.tc_InsnCount < var_EMU68_PPC_INSN_DEPTH)
     {
@@ -1741,6 +1747,10 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
             break;
 
         const bool faultable = mayFault(*in_code);
+#if PPC_STREAM_UNROLL
+        if (!inner_loop_length)
+            stream.observe(local_translator.tc_InsnCount, *in_code);
+#endif
 #if PPC_BRIDGE && PPC_BRIDGE_IDLE_EXIT
         loop_memory |= faultable;
 #endif
@@ -1902,6 +1912,14 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
             if (inner_loop_length == 0) {
                 inner_loop_length = local_translator.tc_InsnCount;
                 int capacity = var_EMU68_PPC_INSN_DEPTH / local_translator.tc_InsnCount;
+#if PPC_SYSTEM_MODE && PPC_STREAM_UNROLL
+                // Keep both backward-branch limits in sync. Each copy retains its
+                // own CTR exit and fault rows. INT64 is polled once per group.
+                if (stream.matches() && var_EMU68_MAX_LOOP_COUNT == 8 && capacity > 8) {
+                    var_EMU68_MAX_LOOP_COUNT = 16;
+                    max_rev_jumps = 16;
+                }
+#endif
                 if (capacity > var_EMU68_MAX_LOOP_COUNT) capacity = var_EMU68_MAX_LOOP_COUNT;
 
                 if (capacity <= 1) break;

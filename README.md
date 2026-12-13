@@ -20,6 +20,7 @@ AmiPi603 started from a simple wish: to run AmigaOS 4.1 on my own Amiga 1200 wit
 | HDMI audio / Paula copy | `firmware/src/raspi/hdmi_audio*.c`, `paula_*.c` | HDMI audio and a listen-only model of Paula writes; the physical Paula remains active. |
 | SD port | `firmware/src/boards/sdcard.c` | Host SD controller and guest block port. |
 | amigappc-sd.device | `drivers/sd/os4_device.c` | Native OS4 SD device, including a Chip RAM bounce buffer. |
+| Pi USB storage | `firmware/src/usb/`, `drivers/usb/os4_device.c` | USB flash drives on the Pi's USB-A ports as a native removable block device; FAT32 mounted by the OS4 mounter and CrossDOS; see [USB](docs/USB.md). |
 | Network ports | `firmware/src/wifi/`, `firmware/src/raspi/genet.c`, `firmware/src/boards/wifi_port.c` | Pi Wi-Fi and wired Ethernet backend, selected at boot. |
 | amigappc-net.device | `drivers/net/os4_wifi.c` | One native SANA-II device for the selected network port. |
 | wifistatus | `drivers/net/wifistatus.c` | Read wireless status and request scan/refresh operations. |
@@ -33,7 +34,7 @@ Amiga 1200, PiStorm32-lite, Raspberry Pi 4, Kickstart 3.x, and your own AmigaOS 
 
 ## Installation
 
-Download the release artifacts for your Amiga (`AmiPi603-0.1.0-ntsc.zip` or `AmiPi603-0.1.0-pal.zip`: they differ only in the Paula clock used for the HDMI audio copy; the NTSC build is tested on the reference A1200, the PAL build has been booted there but not yet tested on a PAL Amiga), then follow [INSTALL.md](docs/INSTALL.md). The image builder creates an installed system on DH0, applies optional owned updates, then adds AmiPi603 drivers. It boots directly into AmigaOS 4.1; do not run the OS4 installer on the card. Optional DH1 is an empty Work volume. On Windows, install Python 3.11 or 3.12 and use the Python launcher:
+Download the release artifacts for your Amiga (`AmiPi603-0.2.0-ntsc.zip` or `AmiPi603-0.2.0-pal.zip`: they differ only in the Paula clock used for the HDMI audio copy; the NTSC build is tested on the reference A1200, the PAL build has been booted there but not yet tested on a PAL Amiga), then follow [INSTALL.md](docs/INSTALL.md). The image builder creates an installed system on DH0, applies optional owned updates, then adds AmiPi603 drivers. It boots directly into AmigaOS 4.1; do not run the OS4 installer on the card. Optional DH1 is an empty Work volume. On Windows, install Python 3.11 or 3.12 and use the Python launcher:
 
 ```powershell
 py -3.12 -m pip install -r tools/mkcard/requirements.txt
@@ -44,7 +45,7 @@ Write the resulting image with Raspberry Pi Imager or balenaEtcher. Building an 
 
 ## Status
 
-Development hardware results include Warp3D `w3dtest` **157/157**, GLQuake OS4 **35.3 fps**, and a locally corrected BlitzQuake 68k build **23.9 fps** at 640×480, 16-bit, without sound. The corrected third-party game is not distributed. SD reads into Chip RAM reached **1.75 MB/s** in a 419,460-byte transfer. Paula audio over the Pi's HDMI output was confirmed by ear, including automatic restart across an RTG mode change.
+Development hardware results include Warp3D `w3dtest` **157/157**, GLQuake OS4 **34.9 fps** with the 0.2.0 configuration, and a locally corrected BlitzQuake 68k build **23.9 fps** at 640×480, 16-bit, without sound. The corrected third-party game is not distributed. SD reads into Chip RAM reached **1.75 MB/s** in a 419,460-byte transfer. Paula audio over the Pi's HDMI output was confirmed by ear, including automatic restart across an RTG mode change. A FAT32 USB stick read at about **3.6 MB/s** and wrote at about **0.5 MB/s** (32 MiB, old 2 GB stick). The larger software TLB of 0.2.0 made page-scattered memory access over 32 MiB **12 to 79 times faster** than in 0.1.0 in our MMU benchmark.
 
 These are individual runs on one machine, with build and session differences; they are not general performance guarantees. See the dated [results and qualifications](docs/STATUS.md).
 

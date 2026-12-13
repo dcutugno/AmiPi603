@@ -35,6 +35,9 @@
 #if PPC_BOARD
 #include "hdmi_audio.h"
 #include "paula_hdmi.h"
+#if PPC_USB
+#include "../usb/usb_diag.h"
+#endif
 #endif
 #include <stdint.h>
 #include "support.h"
@@ -131,7 +134,7 @@ static int request(uint8_t *f, uint32_t n)
 
 #if PPC_BOARD
         // Avoid guest/bus/board locks after a host failure. G also refuses unprepared heap/MMU work.
-        if (ppcHostFaults() && p[0] != 'P' && p[0] != 'L' && p[0] != 'F' && p[0] != 'G') {
+        if (ppcHostFaults() && p[0] != 'P' && p[0] != 'L' && p[0] != 'F' && p[0] != 'G' && p[0] != 'U') {
             p[1] = p[2] = 0;
             answer(3);
             return 1;
@@ -139,6 +142,20 @@ static int request(uint8_t *f, uint32_t n)
 #endif
         switch (p[0])
         {
+            case 'U': { /* Read-only worker snapshot, page 0=controller, 1..16=ports/devices. */
+                unsigned udp_length = (f[38] << 8) | f[39];
+                if (udp_length != 10 || n < 44 || p[1] > 16) break;
+                uint32_t words[128] = {1, 255};
+                unsigned count = 128;
+#if PPC_BOARD && PPC_USB
+                count = USBState(p[1], words);
+#endif
+                for (unsigned i = 0; i < count; i++) {
+                    d[k++] = words[i] >> 24; d[k++] = words[i] >> 16;
+                    d[k++] = words[i] >> 8; d[k++] = words[i];
+                }
+                break;
+            }
             case 'P':
                 for (const char *c = "AmigaPPC RC 1"; *c; c++) d[k++] = *c;
                 d[k++] = 0;

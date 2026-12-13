@@ -14,13 +14,15 @@ compile() {
         -fno-pic -fno-pie -fno-tree-loop-distribute-patterns -fno-stack-protector \
         -fno-asynchronous-unwind-tables -D__amigaos4__ -D__AMIGAOS4__ -U__linux__ \
         -DAPICALL= -DSD_EXPLICIT_SELF -DWIFI_EXPLICIT_SELF \
-        -I"$ROOT/firmware/include" -I"$ROOT/firmware/src/wifi" -I"$P96" \
+        -I"$ROOT/firmware/src/usb" -DUSB_AUTOMOUNT=${USB_AUTOMOUNT:-1} -I"$ROOT/firmware/include" -I"$ROOT/firmware/src/wifi" -I"$P96" \
         -isystem "$SDK/base/Include/include_h" -isystem "$SDK/newlib-53.87/newlib/include" "$@"
 }
 G=$("$CC" -print-libgcc-file-name)
 link() { "$LD" -m elf32ppc -static --emit-relocs -T "$1" "$2" ${3:+"$3"} "$G" -o "$4"; }
 compile -c "$ROOT/drivers/sd/os4_device.c" -o "$OUT/sd.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/sd.o" '' "$OUT/amigappc-sd.device"
+compile -c "$ROOT/drivers/usb/os4_device.c" -o "$OUT/usb.o"
+link "$ROOT/tools/build/os4.ld" "$OUT/usb.o" '' "$OUT/amigappc-usb.device"
 compile -c "$ROOT/drivers/net/os4_wifi.c" -o "$OUT/net.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/net.o" '' "$OUT/amigappc-net.device"
 compile -c "$ROOT/drivers/net/wifistatus.c" -o "$OUT/wifistatus.o"

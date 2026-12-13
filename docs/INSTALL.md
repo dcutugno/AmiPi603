@@ -108,3 +108,37 @@ The release firmware starts the Paula copy on HDMI by itself once OS4 and its RT
 ## Write and boot
 
 Use Raspberry Pi Imager's custom-image option or balenaEtcher, select the spare SD card and complete its write/verify step. Boot the A1200 directly into the installed system and verify RTG, SD, network and Paula audio. **Do not run the OS4 installer on DH0 or DH1.** DH1, when requested, is an empty Work data volume. Keep the existing working card until hardware acceptance is complete.
+
+## Updating an existing card
+
+A new AmiPi603 version does not need a new card or a reinstalled AmigaOS. Unpack the new artifacts, then:
+
+1. **Firmware, on your computer.** Insert the card; your computer mounts its boot partition (`AMIPI603`). Run:
+
+   ```sh
+   python3 tools/mkcard/amipi603-update-boot.py --boot <the mounted AMIPI603 partition> --artifacts AmiPi603-0.2.0-ntsc
+   ```
+
+   On Windows use the drive letter, for example `py -3.12 tools/mkcard/amipi603-update-boot.py --boot E:\ --artifacts AmiPi603-0.2.0-ntsc`.
+   It replaces the firmware, the overlay and the minirom part of `rom-bppc.bin`, keeps your Kickstart, the Wi-Fi files
+   and `config.txt`, and leaves the previous files next to them as `*.prev`. Eject the card safely and put it back in the Pi.
+2. **Drivers, in AmigaOS.** Copy the artifacts folder to the Amiga (a FAT32 USB stick works with 0.2.0; with 0.1.0 use
+   the network or another disk), then in a Shell:
+
+   ```
+   CD <the artifacts folder>
+   Execute Update-AmiPi603
+   ```
+
+   The first run keeps the drivers in place in `SYS:AmiPi603-backup/`. Turn the Amiga off and on afterwards.
+
+To go back, copy the files from `SYS:AmiPi603-backup/` to their places (the script's header lists them) and rename the
+`*.prev` files on the boot partition back.
+
+## USB storage
+
+The artifact set includes `amigappc-usb.device`; the card builder installs it
+as a Kickstart module. Plug a FAT32 USB stick into one of the Pi's USB-A ports:
+it appears on the Workbench under its own label. The OS4 mounter from Update 1–3
+does the mounting; no diskboot.config entry, DOSDriver file or User-Startup
+helper is needed. Close files before pulling the stick. See [USB.md](USB.md).

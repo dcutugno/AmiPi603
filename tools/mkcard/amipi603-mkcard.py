@@ -23,6 +23,7 @@ BOOT_START = 2048
 AMIGA_START = 128 * 2048
 BOOT_SECTORS = 126 * 2048
 BOOT_FILES = tuple(firmware_fetch.PINS['boot'])
+USB_DRIVER = 'amigappc-usb.device'  # optional in older release artifact sets
 DRIVERS = {
     'amigappc-sd.device': 'Kickstart/amigappc-sd.device',
     'AmigaPPCRTG.card': 'Libs/Picasso96/AmigaPPCRTG.card',
@@ -119,6 +120,15 @@ def install(system, artifacts, disc):
         if not inserted:
             raise ValueError('Classic A1200 IDE module anchor not found in KickLayout-A1200')
         text = '\n'.join(lines) + '\n'
+    usb = artifacts / USB_DRIVER
+    if usb.exists():
+        if not usb.is_file() or not usb.stat().st_size:
+            raise ValueError('USB driver artifact is empty or not a file')
+        usb_module = 'MODULE Kickstart/' + USB_DRIVER
+        active = {line.strip().casefold() for line in text.splitlines() if not line.lstrip().startswith(';')}
+        if usb_module.casefold() not in active:
+            text = text.rstrip() + '\n' + usb_module + '\n'
+        shutil.copyfile(usb, directory(system, 'Kickstart') / USB_DRIVER)
     layout.write_text(text, encoding='latin-1')
     config = find(kick, 'diskboot.config')
     text = config.read_text(encoding='latin-1')
