@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.2.1 — SD card fix (preview)
+
+- **SD cards that fail at 50 MHz.** Some cards, or their contacts, return a data error on the first read after the switch to the 50 MHz high-speed clock. AmiPi603 then reported no disk and AmigaOS 4.1 did not boot (issue #1). The card is now brought up again at 25 MHz; the screen log shows `[SD] high speed: fell back to 25 MHz until reset`.
+- Everything else is as in 0.2.0. Existing cards update without reinstalling: see [INSTALL.md](INSTALL.md#updating-an-existing-card). Only the firmware changed; the AmigaOS drivers are the same as in 0.2.0.
+
+
 ## 0.2.0 — USB storage and a larger software TLB (preview)
 
 Source and two sets of prebuilt artifacts: `AmiPi603-0.2.0-ntsc.zip` and `AmiPi603-0.2.0-pal.zip` (they differ only in the Paula clock of the HDMI audio copy). As before, no Raspberry Pi, Cypress, Kickstart or AmigaOS files are included.

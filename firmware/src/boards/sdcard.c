@@ -543,7 +543,7 @@ unsupported:
 static uint32_t le32(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
 
 /* Bring the card up, but never replace a drive already bound to this PPC session. */
-static int card_init(void)
+static int card_init_once(void)
 {
     uint32_t ocr = 0, card_sectors, r1, r2, r3, start = 0, sectors = 0;
     uint64_t capacity;
@@ -646,6 +646,17 @@ static int card_init(void)
     kprintf("[SD] card of %d MB, %s; drive for the PPC: start %d, sectors %d\n", card_sectors >> 11,
             block_addressed ? "block addressed" : "byte addressed", drive_start, drive_size);
     return drive_size != 0;
+}
+
+/* Some cards (or their contacts) do not take the 50 MHz clock: the first sector read after the switch
+   fails with a data CRC/timeout. select_high_speed() then stays at 25 MHz; bring the card up once more. */
+static int card_init(void)
+{
+    if (card_init_once()) return 1;
+    /* Only a bring-up that switched to 50 MHz and then lost data: never doubles a failed recovery. */
+    if (!high_speed || !high_speed_failed || (gate() & SD_DENIED)) return 0;
+    io_error = 0;
+    return card_init_once();
 }
 
 static int recover(void)

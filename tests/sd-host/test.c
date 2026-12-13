@@ -1280,6 +1280,24 @@ static void stage4_tests(void)
     }
     puts("group 26: high-speed data errors downgrade once, read replay at 25 MHz, deferred writes, reset re-enables");
 
+    /* 26b. The first sector read right after the 50 MHz switch fails (data CRC/timeout/end bit):
+       the card is brought up again at 25 MHz instead of being reported absent (GitHub issue #1). */
+    for (int bit = 20; SD_HIGH_SPEED && bit <= 22; bit++) {
+        fresh(1); init();
+        const int mbr = data_commands;                      /* the last data command of a clean bring-up */
+        fresh(1);
+        data_error_bits = 1u << bit;
+        fail_at = mbr; fail_block = 1;
+        init();
+        CHECK("card found after a failed first read at high speed", drive_size == PART_SIZE);
+        CHECK("second bring-up: card back at default speed", !card_high_speed);
+        CHECK("second bring-up: host HS off and 25 MHz", !(reg_c0 & 4) && clock_hz(reg_c1) == 25000000 && !high_speed);
+        CHECK("second bring-up: one fallback line", high_speed_failed && fallback_lines == 1);
+        CHECK("reads after the fallback are exact", port(10, 8, GUEST_BASE, 0) == ST_OK
+              && !memcmp(guest, &card[(PART_START + 10) * 512], 8 * 512));
+    }
+    puts("group 26b: failed first read after the high-speed switch falls back to 25 MHz during init");
+
     /* 27. Command/R1 errors and software silence are not controller data faults. */
     for (int kind = 0; kind < 4; kind++) {
         fresh(1); init();
