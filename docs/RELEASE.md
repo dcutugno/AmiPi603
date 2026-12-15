@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.2.2 — SD card clock fix (preview)
+
+- **The SD card ran 2.5 times too fast.** The Kickstart-side SD driver changes the controller's clock from 100 to 250 MHz while it loads AmigaOS; the AmiPi603 SD port kept dividing for 100 MHz. A card asked for 25 MHz ran at 62.5 MHz, and "50 MHz high speed" was 125 MHz. Some cards and boards coped; others gave command CRC errors, a boot that worked only sometimes, and a sluggish system (issue #1). The port now reads the clock when AmigaOS takes the card over; the screen log shows `[SD] EMMC2 clock at takeover 250000000 Hz (was 100000000)`. All earlier versions are affected: please update.
+- Everything else is as in 0.2.1. Only the firmware changed; the AmigaOS drivers are the same. Existing cards update without reinstalling: see [INSTALL.md](INSTALL.md#updating-an-existing-card).
+
+
 ## 0.2.1 — SD card fix (preview)
 
 - **SD cards that fail at 50 MHz.** Some cards, or their contacts, return a data error on the first read after the switch to the 50 MHz high-speed clock. AmiPi603 then reported no disk and AmigaOS 4.1 did not boot (issue #1). The card is now brought up again at 25 MHz; the screen log shows `[SD] high speed: fell back to 25 MHz until reset`.

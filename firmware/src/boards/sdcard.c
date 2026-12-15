@@ -101,6 +101,7 @@ static uint32_t base_clock, drive_start, drive_size, reg_lba, reg_count, reg_buf
 static _Atomic uint32_t status = ST_ABSENT;
 static uint8_t tried, block_addressed, whole_card, pending, latched, multi_active;
 static uint8_t high_speed, high_speed_failed, fallback_reported;
+static uint8_t clock_refreshed;                 /* base_clock was read after the 68k driver had its turn */
 static uint32_t rca, cid[4], io_error, active_cmd;
 static const char *phase;
 static uint32_t retry_address;
@@ -559,9 +560,20 @@ static int card_init_once(void)
     wr(CONTROL0, 0x0f00);                       /* power on, 3.3V; clear width and host HS before CMD0 */
     wr(IRPT_EN, 0);
     wr(IRPT_MASK, 0xffffffff);
-    /* 100MHz is what the firmware of the Pi 4 sets up; used when the answer of the mailbox makes no sense */
-    if (base_clock < 10000000 || base_clock > 250000000) base_clock = ((rd(CAPS) >> 8) & 0xff) * 1000000;
-    if (base_clock < 10000000 || base_clock > 250000000) base_clock = 100000000;
+    /* brcm-emmc.device may retune EMMC2 between SDInit and the PPC
+       takeover. CAPS and the startup mailbox sample can both still
+       say 100 MHz. Refresh before CMD0, including on reinitialization. */
+    uint32_t rate = get_clock_rate(12);
+    if (gate() & SD_DENIED) return failure(ST_IO);
+    /* The mailbox can be busy (V3D, USB start-up). A rate read at an earlier takeover of this session
+       is still right; the start-up sample is not, so without one the card stays down this time. */
+    if ((rate < 10000000 || rate > 250000000) && clock_refreshed) rate = base_clock;
+    if (rate < 10000000 || rate > 250000000)
+        return failure(ST_IO);
+    if (rate != base_clock)
+        kprintf("[SD] EMMC2 clock at takeover %d Hz (was %d)\n", rate, base_clock);
+    base_clock = rate;
+    clock_refreshed = 1;
     if (!set_clock(400000))
         return 0;
     delay_us(5000);

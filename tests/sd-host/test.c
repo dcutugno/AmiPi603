@@ -13,7 +13,11 @@ static void async_hook(int point);
 static void monitor_tick(void);
 #define SD_TEST_POINT(point) async_hook(point)
 #define wait sd_wait  /* Darwin stdlib.h also declares POSIX wait(). */
+#ifdef SD_HOST_DRIVER
+#include SD_HOST_DRIVER
+#else
 #include "../../firmware/src/boards/sdcard.c"
+#endif
 #undef wait
 #include "../../firmware/include/ppc_bridge.h"
 void ModelBoardFresh(void);
@@ -96,7 +100,8 @@ void kprintf(const char *f, ...)
     if (strstr(line, "restoration failed")) restore_fail++;
     if (getenv("SD_TEST_LOG")) fputs(line, stdout);
 }
-uint32_t get_clock_rate(uint32_t id) { (void)id; return model_base_clock; }
+static int model_mailbox_busy;                 /* the property mailbox gives no answer */
+uint32_t get_clock_rate(uint32_t id) { (void)id; return model_mailbox_busy ? 0 : model_base_clock; }
 
 /* --- guest memory: room for 256 sectors plus padding; missing and scattered pages --- */
 enum { GUEST_BASE = 0x10000, GUEST_SIZE = 0x24000 };
@@ -130,6 +135,9 @@ static uint8_t card[CARD_SECTORS * 512];
 static uint32_t reg_blk, reg_arg, reg_int, reg_c0, reg_c1, reg_status, resp[4];
 static uint32_t data_lba, data_left, data_word;
 static int data_write, card_multiblock;
+#if SD_READ_RECOVERY
+static int auto_stop_idle;
+#endif
 static int data_commands, card_commands, write_commands, cmd_count[64];
 static uint32_t card_status, model_cid[4], csd_version, csd_size, r6_status, r7_echo, model_ocr;
 static int fail_at, fail_at2, fail_block, fail_silent, fail_done, corrupt_at;
@@ -382,6 +390,9 @@ static uint32_t data_access(int write, uint32_t value)
         else {
             if (data_fault() && fail_done) {
                 if (!fail_silent) reg_int |= INT_ERROR | (1u << 24); /* auto-CMD12 error */
+#if SD_READ_RECOVERY
+                if (auto_stop_idle) card_multiblock = 0;
+#endif
                 needs_log = 1;
             }
             else {
@@ -505,6 +516,9 @@ static void fresh(int with_partition)
     ModelBoardFresh();
     forced_reads = forced_writes = mmio_accesses = closed_commands = 0;
     SDReset(); SDWholeCard(0); commands = 0; base_clock = 0;
+#if SD_READ_RECOVERY
+    auto_stop_idle = 0;
+#endif
     clock_us = 0;
     model_base_clock = 100000000;
     data_bytes = 512; data_error_bits = 1u << 21;
@@ -1298,6 +1312,24 @@ static void stage4_tests(void)
     }
     puts("group 26b: failed first read after the high-speed switch falls back to 25 MHz during init");
 
+    /* 26c. The 68k brcm-emmc.device retunes EMMC2 from 100 to 250 MHz after SDInit sampled it; the divider
+       must come from the rate at takeover (0.1.0-0.2.1 ran the card 2.5 times too fast: AmiPi603 issue #1). */
+    fresh(1); model_base_clock = 250000000; init();
+    {   /* 250 MHz has no divider for exactly 50 MHz: the nearest rate at or below the request counts */
+        const uint32_t want = SD_HIGH_SPEED ? SD_HS_HZ : 25000000u, got = clock_hz(reg_c1);
+        CHECK("divider from the clock at takeover", drive_size == PART_SIZE && clock_refreshed
+              && got <= want && got > want / 2);
+    }
+    CHECK("read at the refreshed clock is exact", port(10, 8, GUEST_BASE, 0) == ST_OK
+          && !memcmp(guest, &card[(PART_START + 10) * 512], 8 * 512));
+    SDReset(); model_mailbox_busy = 1; init();   /* mailbox busy on a later bring-up: keep the refreshed rate */
+    CHECK("busy mailbox after a refresh keeps the last rate", drive_size == PART_SIZE
+          && base_clock == 250000000);
+    fresh(1); clock_refreshed = 0; init();
+    CHECK("no rate ever read: the card stays down instead of guessing", !drive_size && io_error == ST_IO);
+    clock_refreshed = 0; model_mailbox_busy = 0;
+    puts("group 26c: EMMC2 clock re-read at takeover, busy mailbox fallback");
+
     /* 27. Command/R1 errors and software silence are not controller data faults. */
     for (int kind = 0; kind < 4; kind++) {
         fresh(1); init();
@@ -1306,6 +1338,13 @@ static void stage4_tests(void)
         if (kind == 2) { fail_at = data_commands + 1; fail_done = 1; } /* auto CMD12 error */
         if (kind == 3) { r1_index = 18; r1_times = 1; r1_error = 1u << 19; }
         CHECK("non-data error still permits read replay", port(0, 8, GUEST_BASE, 0) == ST_OK);
+#if SD_READ_RECOVERY
+        if (kind == 0 || kind == 2) {
+            CHECK("read CRC and Auto CMD12 lower clock once", !high_speed &&
+                  clock_hz(reg_c1) == (SD_HIGH_SPEED ? 25000000u : 12500000u));
+            continue;
+        }
+#endif
         CHECK("non-data error does not blacklist HS", !high_speed_failed && !fallback_lines && high_speed == !!SD_HIGH_SPEED
               && switch_commands == (SD_HIGH_SPEED ? 4 : 0));
     }
