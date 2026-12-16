@@ -7,7 +7,16 @@ Workbench window. W3D_CC_BITMAP requires a video-memory bitmap that is not
 directly visible (public autodoc); MiniGL uses the same windowed approach.
 w3dtest: read pixels and report PASS/FAIL, exit zero when all tests pass.
 w3dtest -bench N: render N frames of 400 textured, depth-tested triangles.
+w3dtest -upload: time 8192 allocate/upload/free cycles of a 64 KiB texture.
+w3dtest -geometry: constant workload, vary only Warp3D draw size.
+w3dtest -verifybatch: inspect 1536 coloured triangles across capacity splits.
+w3dtest -fhd: 1920x1080 RGB16PC render target, 640x480 preview only.
+w3dtest -packed: 1024 triangles per frame, spread over the render target.
+w3dtest -fhd -holes: blend disjoint triangles onto alternating P96 backgrounds.
+w3dtest -fhd -keepz: check persistent depth across colour-only jobs and time sparse draws.
+w3dtest -fhd -packed -offset N: reserve N rows before allocating the FHD16 target.
 w3dtest -leak: 300 uploads and live-texture reload, deliberately without cleanup.
+w3dtest -ram: preload the Pi 5 test driver from RAM: and require its V3D 7.1 context.
 */
 #include <dos/dos.h>
 #include <exec/execbase.h>
@@ -48,7 +57,7 @@ static struct BitMap *bm;
 static struct RastPort rp;
 static W3D_Context *ctx;
 static int failed;
-static unsigned target_height = H;
+static unsigned target_width = W, target_height = H;
 
 void *memcpy(void *a, const void *b, __SIZE_TYPE__ n)
 {
@@ -574,7 +583,7 @@ static void targetEdgeScene(int tol)
     TRY(W3D_SetState(w3d,ctx,W3D_BLENDING,W3D_DISABLE));
     begin(0xff204060);W3D_Triangle t;solidTriangle(&t,100,.5f,0xffff0000);triangle(0,&t);finish();
     expect("target full-clear draw",110,110,0xff0000,tol);
-    expect("target final row and column",W-1,target_height-1,0x204060,tol);
+    expect("target final row and column",target_width-1,target_height-1,0x204060,tol);
 }
 
 static void leakTextures(void)
@@ -608,6 +617,203 @@ static void leakTextures(void)
     /* No frees here: the next invocation must recover without dereferencing any of these objects. */
 }
 
+/* No W3D clear. Blend against fresh P96 colours across two 64-bit span words. */
+static void checkHoles(void)
+{
+    static const int xy[][2] = {{4,4}, {1011,119}, {1100,800}, {1876,1036}};
+    if (target_width != 1920 || target_height != 1080) {
+        pf("FAIL -holes requires -fhd\n"); failed = 1; return;
+    }
+    TRY(W3D_SetState(w3d, ctx, W3D_GOURAUD, W3D_ENABLE));
+    TRY(W3D_SetState(w3d, ctx, W3D_TEXMAPPING, W3D_DISABLE));
+    TRY(W3D_SetState(w3d, ctx, W3D_ZBUFFER, W3D_DISABLE));
+    TRY(W3D_SetBlendMode(w3d, ctx, W3D_SRC_ALPHA, W3D_ONE_MINUS_SRC_ALPHA));
+    TRY(W3D_SetState(w3d, ctx, W3D_BLENDING, W3D_ENABLE));
+    for (int frame = 0; frame < 4; frame++) {
+        uint32_t bg = frame & 1 ? 0x00ff00 : 0x0000ff;
+        uint32_t mix = frame & 1 ? 0x807f00 : 0x80007f;
+        p96->p96RectFill(p96, &rp, 0, 0, 1919, 1079, bg);
+        gfx->WaitBlit(gfx);
+        expect("P96 background", 10, 10, bg, 8);
+        TRY(W3D_LockHardware(w3d, ctx));
+        for (int i = 0; i < 4; i++) {
+            int x = xy[i][0], y = xy[i][1];
+            W3D_Triangle t;
+            vertex(&t.v1, x, y, .5f, 0, 0, 0x80ff0000);
+            vertex(&t.v2, x+40, y, .5f, 0, 0, 0x80ff0000);
+            vertex(&t.v3, x, y+40, .5f, 0, 0, 0x80ff0000);
+            triangle(0, &t);
+        }
+        finish();
+        for (int i = 0; i < 4; i++) {
+            int x = xy[i][0], y = xy[i][1];
+            expect("blend", x+6, y+6, mix, 10);
+            expect("outside triangle", x+35, y+35, bg, 8);
+        }
+        expect("across word boundary", 1030, 125, mix, 10);
+        expect("gap", 600, 550, bg, 8);
+        expect("corner", 1919, 1079, bg, 8);
+    }
+}
+
+static void checkBatch(void)
+{
+#if PI5_DENSE_BIN_TEST
+    /* Force growth of a few tile lists beyond their initial 128 bytes. */
+    if(target_width!=1920 || target_height!=1080){failed=1;return;}
+    enum { N = 1536, DX = 5, DY = 5, SIDE = 5, SAMPLE = 9 };
+#elif PI5_WIDE_BIN_TEST
+    /* -fhd only. Cover many more tile lists with the same primitive count. */
+    if(target_width!=1920 || target_height!=1080){failed=1;return;}
+    enum { N = 1536, DX = 39, DY = 33, SIDE = 10, SAMPLE = 10 };
+#else
+    enum { N = 1536, DX = 12, DY = 14, SIDE = 10, SAMPLE = 10 };
+#endif
+    struct point { float x,y,z,r,g,b,a; };
+    struct point *v=e->AllocVecTagList(e,3*N*sizeof(*v),TAGS(TAG_DONE));
+    if (!v) { pf("FAIL batch allocation\n"); failed=1; return; }
+    for (unsigned i=0;i<N;i++) {
+        float x=8+DX*(i%48), y=8+DY*(i/48);
+        for (unsigned k=0;k<3;k++) {
+            v[3*i+k]=(struct point){x+(k==1?SIDE:0),y+(k==2?SIDE:0),.5f,i%3==0,i%3==1,i%3==2,1};
+        }
+    }
+    TRY(W3D_SetState(w3d,ctx,W3D_GOURAUD,W3D_ENABLE));
+    TRY(W3D_SetState(w3d,ctx,W3D_TEXMAPPING,W3D_DISABLE));
+    TRY(W3D_VertexPointer(w3d,ctx,v,sizeof(*v),W3D_VERTEX_F_F_F,0));
+    TRY(W3D_ColorPointer(w3d,ctx,&v->r,sizeof(*v),W3D_COLOR_FLOAT,W3D_CMODE_RGBA,0));
+    begin(0xff000000);
+    TRY(W3D_DrawArray(w3d,ctx,W3D_PRIMITIVE_TRIANGLES,0,N*3));
+    finish();
+    unsigned matched=0;
+    for (unsigned i=0;i<N;i++) {
+        unsigned x=SAMPLE+DX*(i%48), y=SAMPLE+DY*(i/48);
+        unsigned want=0xff0000u>>(8*(i%3));
+        if ((p96->p96ReadPixel(p96,&rp,x,y)&0xffffff)==want) matched++;
+        else if (!failed) expect("batch",x,y,want,0);
+    }
+    if (matched!=N) failed=1;
+    pf("batch: %lu of %lu pixels match\n",(long)matched,(long)N);
+    e->FreeVec(e,v);
+}
+
+static uint32_t timebase(void)
+{
+    uint32_t t;
+    __asm__ volatile("mftb %0":"=r"(t)::"memory");
+    return t;
+}
+
+static void tilePair(float z, uint32_t color)
+{
+    for (int i=0; i<2; ++i) {
+        int x=i ? 1876 : 111, y=i ? 1036 : 111;
+        W3D_Triangle t;
+        vertex(&t.v1,x,y,z,0,0,color);
+        vertex(&t.v2,x+40,y,z,0,0,color);
+        vertex(&t.v3,x,y+40,z,0,0,color);
+        triangle(0,&t);
+    }
+}
+
+static void checkDepthRetention(void)
+{
+    if (target_width!=1920 || target_height!=1080) {
+        pf("FAIL -keepz requires -fhd\n"); failed=1; return;
+    }
+    TRY(W3D_SetState(w3d,ctx,W3D_GOURAUD,W3D_ENABLE));
+    TRY(W3D_SetState(w3d,ctx,W3D_TEXMAPPING,W3D_DISABLE));
+    TRY(W3D_SetZCompareMode(w3d,ctx,W3D_Z_LESS));
+    TRY(W3D_SetState(w3d,ctx,W3D_ZBUFFERUPDATE,W3D_ENABLE));
+    TRY(W3D_SetState(w3d,ctx,W3D_ZBUFFER,W3D_ENABLE));
+    begin(0xff000000); tilePair(.25f,0xff00ff00); finish();
+    expect("initial Z draw",129,129,0x00ff00,8);
+    expect("initial edge",1880,1040,0x00ff00,8);
+    for (unsigned depth=0;depth<2;depth++) {
+        TRY(W3D_SetState(w3d,ctx,W3D_ZBUFFER,depth ? W3D_ENABLE : W3D_DISABLE));
+        unsigned start=timebase();
+        for (int frame=0;frame<64;frame++) {
+            TRY(W3D_LockHardware(w3d,ctx));
+            tilePair(depth ? .75f : .0625f,depth ? 0xffff0000 : 0xff0000ff);
+            w3d->W3D_UnLockHardware(w3d,ctx);
+        }
+        pf("pair: depth %lu frames 64 tb %lu\n",(long)depth,(long)(timebase()-start));
+        expect("pair interior",116,116,0x0000ff,8);
+        expect("pair crossing",129,129,0x0000ff,8);
+        expect("pair edge",1880,1040,0x0000ff,8);
+        expect("untouched",800,600,0,8);
+    }
+    TRY(W3D_LockHardware(w3d,ctx));
+    tilePair(.125f,0xffff0000); finish();
+    expect("nearer than original",129,129,0xff0000,8);
+    expect("nearer at edge",1880,1040,0xff0000,8);
+}
+
+static void geometryBench(int packed)
+{
+    unsigned N = packed ? 1024 : 384, FRAMES = packed ? 64 : 96;
+    static float pos[3*1024][3];
+    const unsigned batches[] = {N, 16, 1};
+    W3D_Color white = {1,1,1,1};
+    for (unsigned i = 0; i < N; i++) {
+        float x = (int)(i%24)*.07f-.8f, y = (int)(i/24)*.1f-.8f;
+        for (unsigned j = 0; j < 3; j++) {
+            pos[3*i+j][0] = 160*(1+x+(j==1?.04f:0));
+            pos[3*i+j][1] = 120*(1-y-(j==2?.04f:0));
+            pos[3*i+j][2] = .5f;
+            if (packed) {
+                pos[3*i+j][0] = (i%32)*target_width/32 + (j==1 ? 12 : 1);
+                pos[3*i+j][1] = (i/32)*target_height/32 + (j==2 ? 12 : 1);
+            }
+        }
+    }
+    TRY(W3D_SetState(w3d,ctx,W3D_GOURAUD,W3D_DISABLE));
+    TRY(W3D_SetState(w3d,ctx,W3D_TEXMAPPING,W3D_DISABLE));
+    TRY(W3D_SetCurrentColor(w3d,ctx,&white));
+    TRY(W3D_VertexPointer(w3d,ctx,pos,12,W3D_VERTEX_F_F_F,0));
+    for (unsigned k=0; k<sizeof(batches)/sizeof(*batches); k++) {
+        unsigned batch=batches[k], t=0, draw_ticks=0;
+        for (int f=-3; f<(int)FRAMES && !failed; f++) {
+            if (!f) t=timebase();
+            TRY(W3D_LockHardware(w3d,ctx));
+            unsigned start=packed ? timebase() : 0;
+            for (unsigned i=0; i<N && !failed; i+=batch)
+                TRY(W3D_DrawArray(w3d,ctx,W3D_PRIMITIVE_TRIANGLES,3*i,3*batch));
+            if (packed && f>=0) draw_ticks+=timebase()-start;
+            w3d->W3D_UnLockHardware(w3d,ctx);
+        }
+        pf("geometry: batch %lu frames %lu calls %lu tb %lu\n", (long)batch,(long)FRAMES,
+            (long)(FRAMES*N/batch),(long)(timebase()-t));
+        if (packed) pf("draw loop: batch %lu tb %lu\n",(long)batch,(long)draw_ticks);
+        if (failed) break;
+    }
+}
+
+static void uploadBench(void)
+{
+    static uint32_t image[128 * 128];
+    struct DateStamp t0, t1;
+    uint32 err = 0;
+    for (unsigned i = 0; i < 128 * 128; i++) image[i] = 0xff000000 | i;
+    d->DateStamp(d, &t0);
+    for (unsigned i = 0; i < 8192; i++) {
+        image[0] = 0xffff0000 | i;
+        W3D_Texture *tex = w3d->W3D_AllocTexObj(w3d, ctx, &err, TAGS(
+            W3D_ATO_IMAGE, (uint32_t)image, W3D_ATO_FORMAT, W3D_A8R8G8B8,
+            W3D_ATO_WIDTH, 128, W3D_ATO_HEIGHT, 128, TAG_DONE));
+        if (!tex || !tex->resident) {
+            pf("FAIL upload %ld, err %ld\n", (long)i, (long)err);
+            failed = 1;
+            if (tex) w3d->W3D_FreeTexObj(w3d, ctx, tex);
+            return;
+        }
+        w3d->W3D_FreeTexObj(w3d, ctx, tex);
+    }
+    d->DateStamp(d, &t1);
+    long ticks = (t1.ds_Days - t0.ds_Days) * 24 * 60 * 3000 + (t1.ds_Minute - t0.ds_Minute) * 3000 + (t1.ds_Tick - t0.ds_Tick);
+    pf("upload: 8192 x 128x128 ARGB8 allocate/upload/free in %ld ticks\n", ticks);
+}
+
 static void bench(int frames)
 {
     static uint32_t image[64 * 64];
@@ -630,7 +836,7 @@ static void bench(int frames)
         begin(0xff000000);
         for (int i = 0; i < 400; i++) {
             seed = seed * 1103515245u + 12345u;
-            float x = (seed >> 8) % (W - 60), y = (seed >> 18) % (H - 60), z = (seed >> 4 & 255) / 256.0f;
+            float x = (seed >> 8) % (target_width - 60), y = (seed >> 18) % (target_height - 60), z = (seed >> 4 & 255) / 256.0f;
             vertex(&t.v1, x, y, z, 0, 0, 0xffffffff); vertex(&t.v2, x + 60, y, z, 64, 0, 0xffff8080); vertex(&t.v3, x, y + 60, z, 0, 64, 0xff80ff80);
             t.tex = tex; t.st_pattern = 0;
             if (w3d->W3D_DrawTriangle(w3d, ctx, &t) != W3D_SUCCESS) failed = 1;
@@ -654,23 +860,60 @@ int _start(char *args, int length, struct ExecBase *sys)
         { W3D_Q_ZBUFFER, "ZBUFFER" }, { W3D_Q_ALPHATEST, "ALPHATEST" }, { W3D_Q_BLENDING, "BLENDING" }, { W3D_Q_FOGGING, "FOGGING" },
         { W3D_Q_SCISSOR, "SCISSOR" }, { W3D_Q_STENCILBUFFER, "STENCILBUFFER" }, { W3D_Q_CULLFACE, "CULLFACE" },
         { W3D_Q_MAXTEXWIDTH, "MAXTEXWIDTH" }, { W3D_Q_MAXTEXHEIGHT, "MAXTEXHEIGHT" }, { W3D_Q_NUM_TMU, "NUM_TMU" } };
-    int frames = 0, leak = 0;
+    int frames = 0, leak = 0, ram = 0, uploads = 0, geometry = 0, verify = 0;
+    struct Library *driver = 0;
     struct Screen *scr = 0;
+    struct BitMap *pad = 0;
+    unsigned reserve = 0;
     uint32 err = 0;
     e = (struct ExecIFace *)sys->MainInterface;
     struct Library *dos = e->OpenLibrary(e, "dos.library", 50);
     d = dos ? (struct DOSIFace *)e->GetInterface(e, dos, "main", 1, 0) : 0;
     if (!d) return 20;
+    int packed = 0, holes = 0, keepz = 0;
+    for (int i=0; i+7<length; i++) {
+        if (args[i]!='-' || args[i+1]!='o' || args[i+2]!='f' || args[i+3]!='f' ||
+            args[i+4]!='s' || args[i+5]!='e' || args[i+6]!='t') continue;
+        i+=7;
+        while (i<length && args[i]==' ') ++i;
+        while (i<length && args[i]>='0' && args[i]<='9') {
+            reserve=10*reserve+args[i++]-'0';
+            if (reserve>1080) return 20;
+        }
+        break;
+    }
+    for (int i = 0; i + 1 < length; i++) if (args[i] == '-' && args[i+1] == 'k') keepz = 1;
+    for (int i = 0; i + 1 < length; i++) if (args[i] == '-' && args[i+1] == 'h') holes = 1;
     for (int i = 0; i + 1 < length; i++) if (args[i] == '-' && args[i+1] == 'a') target_height = 512;
+    for (int i = 0; i + 3 < length; i++)
+        if (args[i]=='-' && args[i+1]=='f' && args[i+2]=='h' && args[i+3]=='d') {
+            target_width=1920; target_height=1080;
+        }
+    for (int i = 0; i + 1 < length; i++) if (args[i] == '-' && args[i+1] == 'p') packed = geometry = 1;
     for (int i = 0; i + 1 < length; i++) if (args[i] == '-' && args[i+1] == 'l') leak = 1;
+    for (int i = 0; i + 1 < length; i++) if (args[i] == '-' && args[i+1] == 'r') ram = 1;
+    for (int i = 0; i + 1 < length; i++) if (args[i] == '-' && args[i+1] == 'u') uploads = 1;
+    for (int i = 0; i + 1 < length; i++) if (args[i] == '-' && args[i+1] == 'g') geometry = 1;
+    for (int i = 0; i + 1 < length; i++) if (args[i] == '-' && args[i+1] == 'v') verify = 1;
     for (int i = 0; i + 1 < length; i++)
         if (args[i] == '-' && args[i + 1] == 'b') {
             for (i += 2; i < length && (args[i] < '0' || args[i] > '9'); i++) {}
             for (; i < length && args[i] >= '0' && args[i] <= '9'; i++) frames = frames * 10 + args[i] - '0';
             if (!frames) frames = 50;
         }
+    if (ram) {
+        driver = e->OpenLibrary(e, "RAM:W3D_AmigaPPC.library", 53);
+        if (!driver) { pf("FAIL opening RAM:W3D_AmigaPPC.library\n"); return 20; }
+        pf("preload: %ld.%ld\n", (long)driver->lib_Version, (long)driver->lib_Revision);
+        if (driver->lib_Version == 53 && driver->lib_Revision < 2) {
+            pf("FAIL old driver resident, try again after reboot\n");
+            e->CloseLibrary(e, driver);
+            return 20;
+        }
+    }
     in = iface("intuition.library", 50); gfx = iface("graphics.library", 50);
     p96 = iface("Picasso96API.library", 2); w3d = iface("Warp3D.library", 4);
+    if (driver) e->CloseLibrary(e, driver);
     if (!in || !gfx || !p96 || !w3d) return 20;
 
     pf("W3D_CheckDriver: %ld (4 = hardware driver, 8 = CPU driver)\n", (long)w3d->W3D_CheckDriver(w3d));
@@ -680,7 +923,18 @@ int _start(char *args, int length, struct ExecBase *sys)
 
     if ((scr = in->LockPubScreen(in, 0))) {
         struct BitMap *friend = scr->RastPort.BitMap;
-        bm = p96->p96AllocBitMap(p96, W, target_height, p96->p96GetBitMapAttr(p96, friend, P96BMA_DEPTH), BMF_DISPLAYABLE, friend,
+        if (reserve) {
+            pad=p96->p96AllocBitMap(p96,1920,reserve,16,BMF_DISPLAYABLE,friend,RGBFB_R5G6B5PC);
+            uint8_t *base=0;
+            APTR key=pad ? gfx->LockBitMapTagList(gfx,pad,TAGS(LBM_BaseAddress,(ULONG)&base,TAG_DONE)) : 0;
+            if (key) gfx->UnlockBitMap(gfx,key);
+            if (!base || !key) {
+                if (pad) p96->p96FreeBitMap(p96,pad);
+                in->UnlockPubScreen(in,0,scr); pf("FAIL VRAM reservation\n"); return 20;
+            }
+            pf("reserved %lu rows at %08lx\n",(long)reserve,(long)base);
+        }
+        bm = p96->p96AllocBitMap(p96, target_width, target_height, p96->p96GetBitMapAttr(p96, friend, P96BMA_DEPTH), BMF_DISPLAYABLE, friend,
                                  p96->p96GetBitMapAttr(p96, friend, P96BMA_RGBFORMAT));
         win = in->OpenWindowTagList(in, 0, TAGS(WA_Title, (uint32_t)"w3dtest", WA_InnerWidth, W, WA_InnerHeight, H, WA_PubScreen, (uint32_t)scr,
                                  WA_DragBar, 1, WA_DepthGadget, 1, WA_Activate, 1, TAG_DONE));
@@ -691,29 +945,49 @@ int _start(char *args, int length, struct ExecBase *sys)
         pf("bitmap: depth %ld, format %ld, on board %ld, memory %08lx\n", (long)p96->p96GetBitMapAttr(p96, bm, P96BMA_DEPTH),
                   (long)p96->p96GetBitMapAttr(p96, bm, P96BMA_RGBFORMAT), (long)p96->p96GetBitMapAttr(p96, bm, P96BMA_ISONBOARD),
                   (long)p96->p96GetBitMapAttr(p96, bm, P96BMA_MEMORY));
-        ctx = w3d->W3D_CreateContext(w3d, &err, TAGS(W3D_CC_BITMAP, (uint32_t)bm, W3D_CC_YOFFSET, 0, W3D_CC_DRIVERTYPE, W3D_DRIVER_BEST, TAG_DONE));
-        if (!ctx) { pf("FAIL W3D_CreateContext: error %ld\n", (long)(int32_t)err); failed = 1; }
+        if (reserve && !p96->p96GetBitMapAttr(p96,bm,P96BMA_ISONBOARD)) {
+            pf("FAIL target outside VRAM after reservation\n"); failed=1;
+        } else {
+            ctx = w3d->W3D_CreateContext(w3d, &err, TAGS(W3D_CC_BITMAP, (uint32_t)bm, W3D_CC_YOFFSET, 0, W3D_CC_DRIVERTYPE, W3D_DRIVER_BEST, TAG_DONE));
+            if (!ctx) { pf("FAIL W3D_CreateContext: error %ld\n", (long)(int32_t)err); failed = 1; }
+        }
     }
     if (ctx) {
         const char *name = "?";
         for (W3D_Driver **list = w3d->W3D_GetDrivers(w3d); list && *list; list++) if ((*list)->ChipID == ctx->CurrentChip) name = (*list)->name;
         pf("context: chip %ld (\"%s\"), driver version %ld, format %08lx, %ldx%ld, row %ld\n", (long)ctx->CurrentChip, name,
                   (long)ctx->DriverVersion, (long)ctx->format, (long)ctx->width, (long)ctx->height, (long)ctx->bprow);
+        if (ram) {
+            const char *want = "AmiPi603 V3D 7.1", *got = name;
+            while (*want && *got == *want) { got++; want++; }
+            if (*got != *want) { pf("FAIL unexpected GPU driver\n"); failed = 1; }
+        }
         for (unsigned i = 0; i < sizeof(queries) / sizeof(queries[0]); i++)
             pf("W3D_Query %s: %ld\n", queries[i].name, (long)w3d->W3D_Query(w3d, ctx, queries[i].q, ctx->format));
         pf("(3 = fully supported, 4 = partially, 5 = not supported, otherwise a number)\n");
+        if (target_width==1920 && (ctx->width!=1920 || ctx->height!=1080 || ctx->depth!=16 || ctx->bprow!=3840 ||
+            p96->p96GetBitMapAttr(p96,bm,P96BMA_RGBFORMAT)!=RGBFB_R5G6B5PC)) {
+            pf("FAIL expected 1920x1080 RGB16PC row 3840\n"); failed=1;
+        }
+        if (failed) goto destroy;
         TRY(W3D_AllocZBuffer(w3d, ctx));
+        if (failed) goto destroy;
         if (leak) leakTextures();
+        else if (holes) checkHoles();
+        else if (keepz) checkDepthRetention();
+        else if (verify) checkBatch();
+        else if (geometry) geometryBench(packed);
+        else if (uploads) uploadBench();
         else if (frames) bench(frames);
         else { scenes(ctx->depth > 16 ? 1 : 8); alphaEnvironmentScenes(ctx->depth > 16 ? 1 : 8); mipScenes(ctx->depth > 16 ? 1 : 8); fogScenes(ctx->depth > 16 ? 1 : 8); fogFactorScenes(ctx->depth > 16 ? 1 : 8); primitiveScenes(ctx->depth > 16 ? 1 : 8); multiTextureScenes(ctx->depth > 16 ? 1 : 8); interleavedScenes(ctx->depth > 16 ? 1 : 8); stencilScenes(ctx->depth > 16 ? 1 : 8); targetEdgeScene(ctx->depth > 16 ? 1 : 8); }
-        if (!leak) {
-            w3d->W3D_FreeZBuffer(w3d, ctx);
-            w3d->W3D_DestroyContext(w3d, ctx);
-        }
-        if (!frames) d->Delay(d, 150);
+        if (!leak) w3d->W3D_FreeZBuffer(w3d, ctx);
+destroy:
+        if (!leak || failed) w3d->W3D_DestroyContext(w3d, ctx);
+        if (!frames && !uploads && !geometry) d->Delay(d, 150);
     }
     if (win) in->CloseWindow(in, win);
     if (bm) p96->p96FreeBitMap(p96, bm);
+    if (pad) p96->p96FreeBitMap(p96, pad);
     if (scr) in->UnlockPubScreen(in, 0, scr);
     pf(failed ? "w3dtest: FAILED\n" : "w3dtest: all passed\n");
     return failed ? 10 : 0;

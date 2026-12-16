@@ -1,10 +1,13 @@
 # Release notes
 
-## 0.2.2 — SD card clock fix (preview)
+## 0.2.3 — SD card clock fix and newer graphics drivers (preview)
 
 - **The SD card ran 2.5 times too fast.** The Kickstart-side SD driver changes the controller's clock from 100 to 250 MHz while it loads AmigaOS; the AmiPi603 SD port kept dividing for 100 MHz. A card asked for 25 MHz ran at 62.5 MHz, and "50 MHz high speed" was 125 MHz. Some cards and boards coped; others gave command CRC errors, a boot that worked only sometimes, and a sluggish system (issue #1). The port now reads the clock when AmigaOS takes the card over; the screen log shows `[SD] EMMC2 clock at takeover 250000000 Hz (was 100000000)`. All earlier versions are affected: please update.
-- Everything else is as in 0.2.1. Only the firmware changed; the AmigaOS drivers are the same. Existing cards update without reinstalling: see [INSTALL.md](INSTALL.md#updating-an-existing-card).
+- **AmigaPPCRTG.card 53.5.** Complete board information for Picasso96, so tools that ask for it (Ranger's graphics board page, GfxBench2D) no longer crash; faster 16-bit operations.
+- **W3D_AmigaPPC.library 53.5.** Fewer and larger batches to the GPU and a quicker texture upload path.
+- Firmware and both graphics drivers changed, so update the boot partition **and** run `Update-AmiPi603` in AmigaOS: see [INSTALL.md](INSTALL.md#updating-an-existing-card).
 
+0.2.2, which carried only the SD fix, was withdrawn in favour of this release.
 
 ## 0.2.1 — SD card fix (preview)
 

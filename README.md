@@ -34,7 +34,7 @@ Amiga 1200, PiStorm32-lite, Raspberry Pi 4, Kickstart 3.x, and your own AmigaOS 
 
 ## Installation
 
-Download the release artifacts for your Amiga (`AmiPi603-0.2.2-ntsc.zip` or `AmiPi603-0.2.2-pal.zip`: they differ only in the Paula clock used for the HDMI audio copy; the NTSC build is tested on the reference A1200, the PAL build has been booted there but not yet tested on a PAL Amiga), then follow [INSTALL.md](docs/INSTALL.md). The image builder creates an installed system on DH0, applies optional owned updates, then adds AmiPi603 drivers. It boots directly into AmigaOS 4.1; do not run the OS4 installer on the card. Optional DH1 is an empty Work volume. On Windows, install Python 3.11 or 3.12 and use the Python launcher:
+Download the release artifacts for your Amiga (`AmiPi603-0.2.3-ntsc.zip` or `AmiPi603-0.2.3-pal.zip`: they differ only in the Paula clock used for the HDMI audio copy; the NTSC build is tested on the reference A1200, the PAL build has been booted there but not yet tested on a PAL Amiga), then follow [INSTALL.md](docs/INSTALL.md). The image builder creates an installed system on DH0, applies optional owned updates, then adds AmiPi603 drivers. It boots directly into AmigaOS 4.1; do not run the OS4 installer on the card. Optional DH1 is an empty Work volume. On Windows, install Python 3.11 or 3.12 and use the Python launcher:
 
 ```powershell
 py -3.12 -m pip install -r tools/mkcard/requirements.txt

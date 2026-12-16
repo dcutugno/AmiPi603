@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
  * W3D_AmigaPPC.library: Warp3D hardware driver (AmigaOS 4.1, Warp3D.library
- * 53.x) for the software rasterizer of the AmigaPPC fork of Emu68
- * (firmware/src/boards/rtg3d.c, protocol in ../PROTOCOL.md). The card is the
+ * 53.x) for the software and GPU renderers of the AmigaPPC fork of Emu68
+ * (RTG3D protocol in ../PROTOCOL.md). The card is the
  * Picasso96 board of ../../card.c; a draw region is a bitmap in its 16 MiB of
  * video memory and is given to the ARM side as an offset into it.
  *
@@ -28,9 +28,10 @@
 #include <stdint.h>
 #include "enc.h"
 #include "primitive.h"
+#include "profile.h"
 
 #define NAME "W3D_AmigaPPC.library"
-#define ID NAME " 53.1"
+#define ID NAME " 53.5"
 #ifndef W3D_LOG
 #define W3D_LOG 0
 #endif
@@ -52,7 +53,8 @@ _Static_assert(__builtin_offsetof(W3D_Texture, driver) == 142, "W3D_Texture.driv
 #define MAX_TEXTURE 1024
 
 static struct ExecIFace *sys;
-static uint32_t backend_caps;
+static struct base *driver_base;
+static uint32_t backend_caps, backend_v71;
 
 static void batchGuard(int enter)
 {
@@ -112,10 +114,16 @@ static uint32_t submit(uint32_t ea, uint32_t bytes)
     /* Address and length are one transaction; the ARM side runs the buffer during the second
      * write, so interrupts are off for three accesses, not for the rendering. */
     sys->Disable(sys);
+    unsigned measure = driver_base->measuring;
+    uint32_t start = measure ? profileClock() : 0;
     __asm__ volatile("eieio");
     CARD(RTG3D_REG_ADDRESS) = ea;
     CARD(RTG3D_REG_SUBMIT) = bytes;
     status = CARD(RTG3D_REG_STATUS);
+    if (measure) {
+        driver_base->stats.submit_ticks += profileClock() - start;
+        driver_base->stats.submits++;
+    }
     sys->Enable(sys);
     return status;
 }
@@ -220,10 +228,21 @@ static uint32_t uploadLevelLocked(W3D_Context *c, W3D_Texture *t, uint32_t level
     }
     (void)textureResident(s);
     if (!(s->levels & (1u << level))) {
+        /* Only one strip must be resident. Submit its actual format and pitch
+           in CREATE and avoid a dummy L8 conversion followed by UPDATE. */
+        const unsigned size = kind - 1 <= RTG3D_RGBA8 ? 4 :
+            kind - 1 == RTG3D_L8 || kind - 1 == RTG3D_A8 ? 1 : 2;
+        const unsigned pitch = !level && t->bytesperrow > 0 ? (uint32_t)t->bytesperrow : tw * size;
+        unsigned native = backend_v71 && !(kind & 0x80) && pitch >= tw * size &&
+                          pitch <= ENC_STRIP_BYTES / th;
+        d->e.create_pitch = native ? pitch : 0;
+        d->e.create_format = kind - 1;
         status = textureCreateLevel(&d->e, s, d->keep_texture, level, tw, th, (uint32_t)image);
+        d->e.create_pitch = 0;
         if (status) { return texture_error(d, "create", status); }
         s->levels |= 1u << level;
         s->resident = 1; t->resident = W3D_TRUE;
+        if (native) return W3D_SUCCESS;
         x = y = 0; w = tw; h = th;
     }
     if (x >= tw || y >= th) return W3D_SUCCESS;
@@ -325,7 +344,7 @@ static uint32_t use_state(W3D_Context *c, W3D_Texture *t, unsigned arrays)
         if (error) { return error; }
         x = t->driver;
     }
-    for (int i = 0; i < RTG3D_STATE_WORDS; i++) s[i] = 0;
+    s[RTG3D_S_SCISSOR_X] = s[RTG3D_S_SCISSOR_Y] = 0;
     if (x) {
         uint32_t env = st & W3D_GLOBALTEXENV ? c->globaltexenvmode : x->env;
         flags |= RTG3D_TEXTURE;
@@ -334,6 +353,9 @@ static uint32_t use_state(W3D_Context *c, W3D_Texture *t, unsigned arrays)
         s[RTG3D_S_ENV_COLOR] = st & W3D_GLOBALTEXENV ? argb(c->globaltexenvcolor[0], c->globaltexenvcolor[1],
                                    c->globaltexenvcolor[2], c->globaltexenvcolor[3]) : x->envcolor;
         s[RTG3D_S_FILTER] = x->filter; s[RTG3D_S_WRAP_U] = x->wrap_u; s[RTG3D_S_WRAP_V] = x->wrap_v;
+    } else {
+        s[RTG3D_S_TEXTURE] = s[RTG3D_S_ENV] = s[RTG3D_S_ENV_COLOR] = 0;
+        s[RTG3D_S_FILTER] = s[RTG3D_S_WRAP_U] = s[RTG3D_S_WRAP_V] = 0;
     }
     if (arrays && (st & (W3D_MULTITEXTURE | W3D_TEXMAPPING)) == (W3D_MULTITEXTURE | W3D_TEXMAPPING)) {
         if (!x || !c->TexCoordPointer[0]) return W3D_ILLEGALINPUT;
@@ -434,6 +456,11 @@ static void fetch(const struct source *s, uint32_t i, struct vx *o)
     }
     o->argb = s->flat;
     if (s->gouraud && (p = c->ColorPointer)) {
+        if (c->CPMode == (W3D_COLOR_FLOAT | W3D_CMODE_RGBA)) {
+            p += (int32_t)i * c->CPStride;
+            o->argb = argb(ldf(p), ldf(p+4), ldf(p+8), ldf(p+12));
+            return;
+        }
         float f[4] = { 1, 1, 1, 1 };
         uint32_t m = c->CPMode, n = m & (W3D_CMODE_RGB | W3D_CMODE_BGR) ? 3 : 4;
         p += (int32_t)i * c->CPStride;
@@ -443,15 +470,73 @@ static void fetch(const struct source *s, uint32_t i, struct vx *o)
     }
 }
 
+static inline void putVertex(uint32_t *p, const struct vx *v, unsigned dual)
+{
+    enc_vertex(p, v->x, v->y, v->z, v->q, v->u, v->v, v->argb);
+    union { float f; uint32_t u; } factor = { v->fog_factor };
+    p[7] = enc_be(factor.u);
+    if (dual) enc_vertex_dual(p, v->u1, v->v1, v->q1);
+}
+
+/* Reserve whole triangles, filling any remaining space in the current arena.
+ * The encoder can flush before returning the pointer. No reservation spans a flush. */
+static void triangleList(struct enc *e, const struct source *s, uint32_t n)
+{
+    unsigned stride = s->dual ? 11 : 8;
+    unsigned i = 0;
+    n -= n % 3;
+    while (i < n) {
+        unsigned room = (ENC_VERTICES * 8 - e->vertex_words) / stride;
+        if (room < 3) room = ENC_VERTICES * 8 / stride;
+        unsigned take = n-i < room ? n-i : room - room%3;
+        uint32_t *p = enc_vertices(e, RTG3D_TRIANGLES, take);
+        if (!p) return;
+        unsigned end = i + take;
+        do {
+            struct vx v;
+            fetch(s, i++, &v);
+            putVertex(p, &v, s->dual);
+            p += stride;
+        } while (i < end);
+    }
+}
+
+static inline void repeatVertex(uint32_t *dst, const uint32_t *src, unsigned dual)
+{
+    __builtin_memcpy(dst, src, 8*sizeof(*dst));
+    if (dual) __builtin_memcpy(dst+8, src+8, 3*sizeof(*dst));
+}
+
+/* Preserve the triangle-list wire format, so neighbouring fans with the
+ * same state can still share a DRAW. Reuse only within a single reservation.
+ * The caller falls back to triangle-by-triangle expansion across splits. */
+static void connectedList(struct enc *e, const struct source *s, uint32_t n, unsigned strip)
+{
+    unsigned stride = s->dual ? 11 : 8;
+    uint32_t *p = enc_vertices(e, RTG3D_TRIANGLES, 3*(n-2));
+    if (!p) return;
+    for (unsigned i=0; i<n; i++) {
+        if (i>=3) {
+            const uint32_t *prev = p-3*stride;
+            // Even strip triangles and all fans retain the previous anchor.
+            unsigned reverse = strip && (i&1);
+            repeatVertex(p, prev+(reverse ? 2*stride : 0), s->dual);
+            repeatVertex(p+stride, prev+(reverse ? stride : 2*stride), s->dual);
+            p += 2*stride;
+        }
+        struct vx v;
+        fetch(s, i, &v);
+        putVertex(p, &v, s->dual);
+        p += stride;
+    }
+}
+
 static void emit(struct enc *e, uint32_t type, const struct vx *const *v, uint32_t n)
 {
     uint32_t *p = enc_vertices(e, type, n);
     unsigned dual = !!(e->state[0] & RTG3D_TEXTURE1);
     for (uint32_t i = 0; p && i < n; i++, p += dual ? 11 : 8) {
-        enc_vertex(p, v[i]->x, v[i]->y, v[i]->z, v[i]->q, v[i]->u, v[i]->v, v[i]->argb);
-        union { float f; uint32_t u; } factor = { v[i]->fog_factor };
-        p[7] = enc_be(factor.u);
-        if (dual) enc_vertex_dual(p, v[i]->u1, v[i]->v1, v[i]->q1);
+        putVertex(p, v[i], dual);
     }
 }
 
@@ -484,11 +569,14 @@ static void expandedPrimitive(W3D_Context *c, const struct vx *a, const struct v
 static uint32_t draw(W3D_Context *c, W3D_Texture *t, uint32_t primitive, uint32_t n, struct source *s)
 {
     struct dctx *d = c->driver;
-    struct vx first = {0}, a = {0}, b = {0}, v;
+    struct vx first, slots[3];
     int mine;
     uint32_t err = begin(c, &mine);
     if (err) return err;
     sys->Forbid(sys);
+    struct w3d_profile *profile = driver_base->measuring ? &driver_base->stats : 0;
+    uint32_t start = profile ? profileClock() : 0;
+    uint32_t submitted = profile ? profile->submit_ticks : 0;
     err = use_state(c, t, !s->v && !s->pv);
     if (err) { sys->Permit(sys); end(c, mine); return err; }
     s->dual = !!(d->e.state[0] & RTG3D_TEXTURE1);
@@ -500,31 +588,50 @@ static uint32_t draw(W3D_Context *c, W3D_Texture *t, uint32_t primitive, uint32_
     if (!s->v && !s->pv && (c->TPFlags[0] & W3D_TEXCOORD_NORMALIZED)) t = 0;
     s->su = t && t->texwidth ? 1.0f / t->texwidth : 1;
     s->sv = t && t->texheight ? 1.0f / t->texheight : 1;
-    for (uint32_t i = 0; i < n; i++) {
-        fetch(s, i, &v);
+    unsigned direct = backend_v71 && !(c->state & W3D_CULLFACE);
+    unsigned fast = direct && primitive == W3D_PRIMITIVE_TRIANGLES;
+    if (fast) {
+        triangleList(&d->e, s, n);
+    } else if (direct && n>=3 &&
+               (primitive==W3D_PRIMITIVE_TRIFAN || primitive==W3D_PRIMITIVE_TRISTRIP) &&
+               n-2 <= (ENC_VERTICES*8-d->e.vertex_words)/(s->dual ? 33 : 24)) {
+        connectedList(&d->e, s, n, primitive==W3D_PRIMITIVE_TRISTRIP);
+        fast=1;
+    } else for (uint32_t i = 0; i < n; i++) {
+        struct vx *v = slots + i%3;
+        const struct vx *a = slots + (i%3+1)%3, *b = slots + (i%3+2)%3;
+        fetch(s, i, v);
         switch (primitive) {
         case W3D_PRIMITIVE_TRIANGLES:
-            if (i % 3 == 2) triangle(c, &a, &b, &v);
+            if (i % 3 == 2) triangle(c, a, b, v);
             break;
         case W3D_PRIMITIVE_TRIFAN:
-            if (i >= 2) triangle(c, &first, &b, &v);
+            if (i >= 2) triangle(c, &first, b, v);
             break;
         case W3D_PRIMITIVE_TRISTRIP: /* every second one is turned over: keep the winding for the culling */
-            if (i >= 2) { if (i & 1) triangle(c, &b, &a, &v); else triangle(c, &a, &b, &v); }
+            if (i >= 2) { if (i & 1) triangle(c, b, a, v); else triangle(c, a, b, v); }
             break;
         case W3D_PRIMITIVE_POINTS: {
-            expandedPrimitive(c, &v, 0, s->primitive_width ? s->primitive_width : 1);
+            expandedPrimitive(c, v, 0, s->primitive_width ? s->primitive_width : 1);
             break;
         }
         case W3D_PRIMITIVE_LINES:
-            if (i & 1) expandedPrimitive(c, &b, &v, s->primitive_width ? s->primitive_width : 1);
+            if (i & 1) expandedPrimitive(c, b, v, s->primitive_width ? s->primitive_width : 1);
             break;
         default: /* line strip, line loop */
-            if (i) expandedPrimitive(c, &b, &v, s->primitive_width ? s->primitive_width : 1);
-            if (primitive == W3D_PRIMITIVE_LINELOOP && i && i == n - 1) expandedPrimitive(c, &v, &first, s->primitive_width ? s->primitive_width : 1);
+            if (i) expandedPrimitive(c, b, v, s->primitive_width ? s->primitive_width : 1);
+            if (primitive == W3D_PRIMITIVE_LINELOOP && i && i == n - 1) expandedPrimitive(c, v, &first, s->primitive_width ? s->primitive_width : 1);
         }
-        if (!i) first = v;
-        a = b; b = v;
+        if (!i && (primitive == W3D_PRIMITIVE_TRIFAN || primitive == W3D_PRIMITIVE_LINELOOP))
+            first = *v;
+    }
+    if (profile) {
+        profile->draw_ticks += profileClock() - start;
+        profile->nested_ticks += profile->submit_ticks - submitted;
+        profile->calls++; profile->vertices += n; profile->small += n <= 6;
+        profile->arrays += !s->v && !s->pv; profile->indexed += !!s->index;
+        profile->lists += primitive == W3D_PRIMITIVE_TRIANGLES;
+        profile->fast += fast; profile->dual += s->dual;
     }
     // Keep copied vertices pending. The encoder fences this arena before another
     // context queues work or mutates a texture, including LRU release/re-upload.
@@ -549,12 +656,16 @@ static uint32_t W3DHW_GetDriverInfo(struct Interface *self, struct Library *gfx,
     version = CARD(RTG3D_REG_QUERY);
     CARD(RTG3D_REG_QUERY) = RTG3D_QUERY_CAPS;
     backend_caps = CARD(RTG3D_REG_QUERY);
+    CARD(RTG3D_REG_QUERY) = 0x7100;
+    backend_v71 = (backend_caps & RTG3D_CAP_GPU) && CARD(RTG3D_REG_QUERY) == 0x56334437;
+    batches.skip_empty = backend_v71;
+    CARD(RTG3D_REG_QUERY) = RTG3D_QUERY_CAPS;
     sys->Enable(sys);
     SAY("card id %lx, protocol %ld, GFX driver version %ld\n", L(CARD(0x100)), L(version), L(gfxversion));
     return CARD(0x100) == CARD_ID && version == RTG3D_VERSION ? W3D_CHIP_UNKNOWN : 0;
 }
 static uint32_t W3DHW_GetDestFmt(struct Interface *self) { (void)self; LOG("GetDestFmt\n"); return FORMATS; }
-static const char *W3DHW_GetName(struct Interface *self) { (void)self; LOG("GetName\n"); return "AmigaPPC RTG3D"; }
+static const char *W3DHW_GetName(struct Interface *self) { (void)self; LOG("GetName\n"); return backend_v71 ? "AmiPi603 V3D 7.1" : "AmigaPPC RTG3D"; }
 static uint32_t W3DHW_InitDriver(struct Interface *self) { (void)self; LOG("InitDriver\n"); return 0; }
 
 static uint32_t W3DHW_Query(struct Interface *self, W3D_Context *c, uint32_t query, uint32_t destfmt)
@@ -1085,15 +1196,17 @@ NOT(GetTexEnv, W3D_UNSUPPORTED)
 
 /* ---- library ---- */
 
-struct base { struct Library library; };
 static struct base *init(struct base *base, BPTR seg, struct ExecIFace *exec)
 {
     (void)seg;
     sys = exec;
+    driver_base = base;
+    base->id = W3D_PROFILE_ID;
+    base->measuring = 0;
     base->library.lib_Node.ln_Type = NT_LIBRARY;
     base->library.lib_Node.ln_Name = (STRPTR)NAME;
     base->library.lib_Flags = LIBF_CHANGED | LIBF_SUMUSED;
-    base->library.lib_Version = 53; base->library.lib_Revision = 1; base->library.lib_IdString = (STRPTR)ID;
+    base->library.lib_Version = 53; base->library.lib_Revision = 5; base->library.lib_IdString = (STRPTR)ID;
     return base;
 }
 static uint32 obtain(struct Interface *s) { return __sync_fetch_and_add(&s->Data.RefCount, 1); }

@@ -65,6 +65,28 @@ static void start(struct enc *e, uint32_t w, uint32_t h)
     enc_target(e, 1, 0, w, h, w * 4, RTG3D_BGRA8);
 }
 
+static void native_create(void)
+{
+    struct enc e;
+    uint32_t s[RTG3D_STATE_WORDS];
+    start(&e, 64, 64);
+    word(TEX, 0x112233ff); word(TEX + 4, 0xdeadbeef);
+    word(TEX + 8, 0x445566ff);
+    e.create_pitch = 8;
+    e.create_format = RTG3D_RGBA8;
+    uint32_t before = e.submits;
+    CHECK(enc_tex_create_level(&e, 1, 0, 1, 2, TEX) == 0);
+    CHECK(e.submits == before + 1);
+    e.create_pitch = 0;
+    memcpy(s, e.state, sizeof(s));
+    s[RTG3D_S_FLAGS] |= RTG3D_TEXTURE; s[RTG3D_S_TEXTURE] = 1;
+    enc_state(&e, s);
+    triangle(&e, 0, 0, 64, 0, 0, 64, 0xffffffff);
+    CHECK(enc_flush(&e) == 0);
+    CHECK(pixel(&e, 4, 8) == 0xff112233 && pixel(&e, 4, 48) == 0xff445566);
+    puts("PASS native CREATE: one submit, RGBA8 and padded row pitch");
+}
+
 static void acceptance(void)
 {
     struct enc e;
@@ -160,12 +182,58 @@ static void budget(void)
     CHECK(pixel(&e, 2, 2) == 0xff0000fa);
 }
 
+/* Each state word must independently close an open DRAW. Also exercise
+ * changes which cancel in an XOR checksum, and a practically full arena. */
+static void append_checks(void)
+{
+    struct enc e;
+    start(&e, 64, 64);
+    uint32_t s[RTG3D_STATE_WORDS], stencil[8];
+    memcpy(s, e.state, sizeof s);
+    memcpy(stencil, e.stencil, sizeof stencil);
+    for (unsigned j = 0; j < RTG3D_STATE_WORDS + 8; ++j) {
+        CHECK(enc_vertices(&e, RTG3D_TRIANGLES, 3));
+        unsigned off = e.open, words = e.words;
+        enc_state(&e, s);
+        enc_stencil(&e, stencil);
+        CHECK(enc_vertices(&e, RTG3D_TRIANGLES, 3));
+        CHECK(e.open == off && e.words == words && enc_be(e.cmd[off+3]) == 6);
+        if (j < RTG3D_STATE_WORDS) {
+            s[j] ^= 0x80000000u;
+            enc_state(&e,s);
+        } else {
+            stencil[j-RTG3D_STATE_WORDS] ^= 0x80000000u;
+            enc_stencil(&e,stencil);
+        }
+        CHECK(!e.open && !memcmp(s,e.state,sizeof s) && !memcmp(stencil,e.stencil,sizeof stencil));
+    }
+    CHECK(enc_vertices(&e, RTG3D_TRIANGLES, 3));
+    s[2] ^= 1; s[3] ^= 1;
+    enc_state(&e,s);
+    CHECK(!e.open);
+    /* Discard the intentionally invalid state. Fill a valid stream to
+     * the prologue reserve limit with clears, then extend the last draw. */
+    start(&e, 64, 64);
+    unsigned initial = e.submits; /* enc_target fences the previous binding */
+    triangle(&e, 0,0,16,0,0,16,0xff0000ff);
+    unsigned reserve = 26+RTG3D_COMBINE_WORDS+2+RTG3D_STATE_WORDS;
+    while (e.words+9+7+reserve <= ENC_CMD_WORDS)
+        enc_clear(&e,1,0,0,64,64,0xff000000,1);
+    triangle(&e, 0,0,16,0,0,16,0xffff0000);
+    unsigned off = e.open;
+    triangle(&e, 0,0,16,0,0,16,0xff00ff00);
+    CHECK(e.words+7+reserve > ENC_CMD_WORDS);
+    CHECK(e.submits == initial && e.open == off && enc_be(e.cmd[off+3]) == 6);
+    CHECK(!enc_finish(&e) && pixel(&e,2,2)==0xff00ff00);
+    puts("PASS repeated draw, state boundaries and command-space reserve");
+}
+
 int main(void)
 {
     guest = calloc(1, GUEST_BYTES); vram = malloc(RTG3D_VIDEO_BYTES);
     CHECK(guest && vram);
     for (uint32_t i = 0; i < 4096; i++) pages[i] = vram + i * 4096;
-    acceptance(); unmapped(); budget();
+    native_create(); acceptance(); unmapped(); budget(); append_checks();
     puts("PASS driver encoder: acceptance frames, one submission per frame, unmapped retry, work budget split, arena overflow");
     free(guest); free(vram);
     return 0;

@@ -78,9 +78,13 @@ void v3dHostWait(void)
             translateGpu(V3D_GUEST_VA+G_TSDA,128*1024,1);
             for (unsigned i=0;i<v3d_guest_io.draws;i++) {
                 uint8_t* r=translateGpu(V3D_GUEST_VA+G_RECORD+i*256,256,0);
-                for (unsigned word=8;word<=32;word+=4) { translateGpu(le32(r+word)&~7u,4,0); }
+                unsigned attributes = 36;
+#if PI5_V3D
+                attributes = 32;
+#endif
+                for (unsigned word=8;word<attributes;word+=4) { translateGpu(le32(r+word)&~7u,4,0); }
                 for (unsigned attr=0;attr<3;attr++) {
-                    unsigned pointer=le32(r+36+attr*16),last=le32(r+48+attr*16);
+                    unsigned pointer=le32(r+attributes+attr*16),last=le32(r+attributes+12+attr*16);
                     translateGpu(pointer+last*40,attr==2?8:16,0);
                 }
             }

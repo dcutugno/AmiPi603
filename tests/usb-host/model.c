@@ -49,6 +49,9 @@ static void commands(struct Model* m)
         uint32_t c = usbLe32(t + 12); unsigned type = (c >> 10) & 63, slot = c >> 24, ep = c >> 16 & 31;
         unsigned code = 1; m->command += 16;
         if(type==m->command_fail_type && (!m->command_fail_hub || m->dev[m->slots[slot]].is_hub)) { code=m->command_fail_code; }
+        else if (type == 23) {
+            assert(!slot && !ep && !p); /* No Op Command */
+        }
         else if (type == 9) {
             for (slot = 1; slot <= 8 && (m->allocated & 1u << slot); slot++) {}
             assert(slot <= 8); m->allocated |= 1u << slot;

@@ -7,10 +7,10 @@
 #include <exec/memory.h>
 #include <interfaces/exec.h>
 #include <stdint.h>
-#include "p96.h"
+#include "card-base.h"
 
 #define NAME "AmigaPPCRTG.card"
-#define ID NAME " 53.4"
+#define ID NAME " 53.5"
 
 /*
  * HDMI port of the Blizzard PPC model of the AmigaPPC fork of Emu68
@@ -29,11 +29,6 @@ enum { DRAW_MIN = 1024 };
 enum { PORT_MAGIC = 0x41505247, VRAM = 16 * 1024 * 1024, CLOCKS = 250 };
 #define FORMATS (RGBFF_R5G6B5PC | RGBFF_B8G8R8A8)
 
-struct card_base {
-    struct Library library;
-    struct ExecIFace *exec;
-    struct BoardInfo *owner;
-};
 /* One physical HDMI port. The library accepts a single BoardInfo owner. */
 static struct {
     uint8_t *vram;
@@ -305,6 +300,7 @@ static BOOL init_card(struct Interface *self, struct BoardInfo *b, char **toolty
     if (!find_card(self, b)) return 0;
     ((struct card_base *)self->Data.LibBase)->owner = b;
     b->CardBase = (struct CardBase *)self->Data.LibBase;
+    register_chip(b, (struct card_base *)self->Data.LibBase);
     b->BoardName = "AmigaPPC HDMI";
     b->BoardType = BT_Prototype7;
     b->GraphicsControllerType = GCT_Unknown;
@@ -356,7 +352,7 @@ static struct card_base *init(struct card_base *base, BPTR seg, struct ExecIFace
     lib->lib_Node.ln_Type = NT_LIBRARY;
     lib->lib_Node.ln_Name = (STRPTR)NAME;
     lib->lib_Flags = LIBF_CHANGED | LIBF_SUMUSED;
-    lib->lib_Version = 53; lib->lib_Revision = 4; lib->lib_IdString = (STRPTR)ID;
+    lib->lib_Version = 53; lib->lib_Revision = 5; lib->lib_IdString = (STRPTR)ID;
     base->exec = exec; base->owner = 0;
     return base;
 }

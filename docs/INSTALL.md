@@ -116,10 +116,10 @@ A new AmiPi603 version does not need a new card or a reinstalled AmigaOS. Unpack
 1. **Firmware, on your computer.** Insert the card; your computer mounts its boot partition (`AMIPI603`). Run:
 
    ```sh
-   python3 tools/mkcard/amipi603-update-boot.py --boot <the mounted AMIPI603 partition> --artifacts AmiPi603-0.2.2-ntsc
+   python3 tools/mkcard/amipi603-update-boot.py --boot <the mounted AMIPI603 partition> --artifacts AmiPi603-0.2.3-ntsc
    ```
 
-   On Windows use the drive letter, for example `py -3.12 tools/mkcard/amipi603-update-boot.py --boot E:\ --artifacts AmiPi603-0.2.2-ntsc`.
+   On Windows use the drive letter, for example `py -3.12 tools/mkcard/amipi603-update-boot.py --boot E:\ --artifacts AmiPi603-0.2.3-ntsc`.
    It replaces the firmware, the overlay and the minirom part of `rom-bppc.bin`, keeps your Kickstart, the Wi-Fi files
    and `config.txt`, and leaves the previous files next to them as `*.prev`. Eject the card safely and put it back in the Pi.
 2. **Drivers, in AmigaOS.** Copy the artifacts folder to the Amiga (a FAT32 USB stick works with 0.2.0; with 0.1.0 use

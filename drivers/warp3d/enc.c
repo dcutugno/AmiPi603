@@ -119,6 +119,9 @@ static uint32_t draw_pieces(struct enc *e, uint32_t p, int *tries)
 uint32_t enc_flush(struct enc *e)
 {
     batch_guard(e, 1);
+    // Any buffer can leave work on the GPU, including a capacity split or a
+    // handoff from another context. Only an explicit successful fence clears it.
+    if (e->batch && e->words) e->batch->finished = 0;
     uint32_t at = 0, result = 0;
     int tries = 0;
     while (at < e->words) {
@@ -154,6 +157,11 @@ uint32_t enc_finish(struct enc *e)
 {
     batch_guard(e, 1);
     uint32_t first = batch_before(e);
+    if (e->batch && e->batch->skip_empty && e->batch->finished && !first &&
+        !e->words && e->errors == e->reported_errors) {
+        batch_guard(e, 0);
+        return 0;
+    }
     if (e->words + 2 > ENC_CMD_WORDS) {
         uint32_t status = enc_flush(e);
         if (!first) { first = status; }
@@ -161,6 +169,7 @@ uint32_t enc_finish(struct enc *e)
     emit(e, RTG3D_FLUSH, 0, 0);
     uint32_t last = enc_flush(e);
     if (!last && e->errors != e->reported_errors) last = e->first_error;
+    if (e->batch) e->batch->finished = !first && !last;
     e->reported_errors = e->errors;
     batch_guard(e, 0);
     return first ? first : last;
@@ -177,11 +186,21 @@ void enc_target(struct enc *e, int ok, uint32_t offset, uint32_t width, uint32_t
     e->target_ok = !!ok;
 }
 
+/* These fixed-size comparisons run for every primitive group. Keep the
+ * reduction in integer registers on 603e, without a boolean per word. */
+static inline uint32_t changed(const uint32_t *a, const uint32_t *b, unsigned count)
+{
+    uint32_t bits = 0;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#pragma GCC unroll 17
+#endif
+    for (unsigned i = 0; i < count; ++i) bits |= a[i] ^ b[i];
+    return bits;
+}
+
 void enc_state(struct enc *e, const uint32_t *state)
 {
-    int same = 1;
-    for (int i = 0; i < RTG3D_STATE_WORDS; i++) same &= e->state[i] == state[i];
-    if (same) return;
+    if (!changed(e->state, state, RTG3D_STATE_WORDS)) return;
     for (int i = 0; i < RTG3D_STATE_WORDS; i++) e->state[i] = state[i];
     e->state_sent = 0;
     e->open = 0;
@@ -211,8 +230,11 @@ uint32_t *enc_vertices(struct enc *e, uint32_t type, uint32_t n)
     unsigned stride = e->state[0] & RTG3D_TEXTURE1 ? 11 : 8;
     if (!e->target_ok || n > ENC_VERTICES || n * stride > ENC_VERTICES * 8) return 0;
     if (e->vertices + n > ENC_VERTICES || e->vertex_words + n * stride > ENC_VERTICES * 8) enc_flush(e);
-    prologue(e, 7, 1);
+    /* A live DRAW has already emitted the complete prologue. Any following
+     * command, state change or flush clears open. Appending consumes only
+     * vertex space, even with no room for another command header. */
     if (!e->open || e->open_type != type) {
+        prologue(e, 7, 1);
         uint32_t p[5] = { type, 0, e->vtx_ea + e->vertex_words * 4, 0, 0 };
         uint32_t at = e->words;
         emit(e, stride == 11 ? RTG3D_DRAW_DUAL : RTG3D_DRAW, p, 5);
@@ -266,15 +288,19 @@ static uint32_t now(struct enc *e, uint32_t op, const uint32_t *p, uint32_t n)
 
 /*
  * TEXTURE_CREATE wants the whole level readable at once, which the TLB of the
- * firmware may not allow for a large image. So the level is created from the
+ * firmware may not allow for a large image. With create_pitch set, send the
+ * native level in one operation. Otherwise create the level from the
  * first width*height bytes of the source read as L8 (a quarter of the pages
  * of an ARGB image, content irrelevant) and then filled by enc_tex_update()
- * in strips. every texel is converted twice; a CREATE without
- * source in the protocol would remove this.
+ * in strips.
  */
 uint32_t enc_tex_create_level(struct enc *e, uint32_t handle, uint32_t level, uint32_t w, uint32_t h, uint32_t src_ea)
 {
     uint32_t p[7] = { handle, level, w, h, RTG3D_L8, src_ea, w };
+    if (e->create_pitch) {
+        p[4] = e->create_format;
+        p[6] = e->create_pitch;
+    }
     return now(e, RTG3D_TEXTURE_CREATE, p, 7);
 }
 
@@ -342,9 +368,7 @@ void enc_vertex_dual(uint32_t *p, float u, float v, float q)
 
 void enc_stencil(struct enc* e, const uint32_t* s)
 {
-    int same = 1;
-    for (unsigned i = 0; i < 8; i++) same &= s[i] == e->stencil[i];
-    if (same) return;
+    if (!changed(e->stencil, s, 8)) return;
     for (unsigned i = 0; i < 8; i++) e->stencil[i] = s[i];
     e->stencil_sent = e->open = 0;
 }

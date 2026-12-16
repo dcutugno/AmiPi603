@@ -35,7 +35,7 @@ struct dctx { struct enc e; const struct slot* keep_texture; };
 typedef struct { void* driver; } W3D_Context;
 typedef struct { int left,top,width,height; } W3D_Scissor;
 typedef struct { void* driver; int texfmtsrc,texwidth,texheight,bytesperrow,mipmap,resident; void* texsource; void* mipmaps[16]; uint32_t* palette; } W3D_Texture;
-static unsigned backend_caps=59;
+static unsigned backend_caps=59, backend_v71;
 static const unsigned texture_format[15]={1};
 struct TagItem { unsigned tag,value; };
 enum { AVT_Type, MEMF_SHARED, AVT_ClearWithValue, TAG_END };
@@ -46,9 +46,14 @@ static void forbid(struct Sys* s) { (void)s;lock_depth++; }
 static void permit(struct Sys* s) { (void)s;assert(lock_depth);lock_depth--; }
 static struct Sys stub={forbid,permit,allocate};static struct Sys* sys=&stub;
 static unsigned created,updated,calls,released,fail_level=99;
+static unsigned base_pitch=256;
 uint32_t enc_flush(struct enc* e) { (void)e;return 0; }
 uint32_t enc_tex_create_level(struct enc* e,uint32_t h,uint32_t l,uint32_t w,uint32_t height,uint32_t ea) {
     (void)e;assert(h==1&&l<=6&&w==(64u>>l)&&height==w);assert(ea==0x100000+l*65536);
+    if (backend_v71 && (l || base_pitch <= 1024)) {
+        assert(e->create_pitch==(l?w*4:base_pitch) && e->create_format==RTG3D_ARGB8);
+    }
+    else assert(!e->create_pitch);
     created|=1u<<l;return 0;
 }
 uint32_t enc_tex_try_create_level(struct enc* e,uint32_t h,uint32_t l,uint32_t w,uint32_t height,uint32_t ea) {
@@ -56,7 +61,9 @@ uint32_t enc_tex_try_create_level(struct enc* e,uint32_t h,uint32_t l,uint32_t w
 }
 uint32_t enc_tex_update_level(struct enc* e,uint32_t h,uint32_t l,uint32_t x,uint32_t y,uint32_t w,uint32_t height,uint32_t f,uint32_t ea,uint32_t pitch) {
     (void)e;assert(h==1&&l<=6&&!x&&!y&&w==(64u>>l)&&height==w&&f==RTG3D_ARGB8);
-    assert(ea==0x100000+l*65536&&pitch==w*4);updated|=1u<<l;calls++;return l==fail_level?RTG3D_NO_MEMORY:0;
+    assert(ea==0x100000+l*65536&&pitch==(l?w*4:base_pitch));
+    assert(!e->create_pitch);
+    updated|=1u<<l;calls++;return l==fail_level?RTG3D_NO_MEMORY:0;
 }
 uint32_t enc_tex_release(struct enc* e,uint32_t h) { (void)e;assert(h==1);released++;return 0; }
 '''
@@ -79,10 +86,23 @@ int main(void) {
     fail_level=2;assert(upload(&c,&t,0,0,64,64)==W3D_NOGFXMEM);assert(!t.resident);
     fail_level=99;assert(!upload(&c,&t,0,0,64,64));assert(t.resident);
     unload(&c,&t);assert(released==1&&!((struct slot*)t.driver)->levels);
+    backend_v71=1; created=updated=0;
+    assert(!upload(&c,&t,0,0,64,64));assert(t.resident&&created==127&&!updated);
+    assert(!upload(&c,&t,0,0,64,64));assert(updated==127);
+    unload(&c,&t); assert(released==2); backend_v71=0;
     t.mipmaps[2]=0;
     assert(upload(&c,&t,0,0,64,64)==W3D_UNSUPPORTEDTEXFMT);
     assert(!t.resident&&((struct slot*)t.driver)->levels==7);
-    unload(&c,&t);assert(released==2&&!((struct slot*)t.driver)->levels);
+    unload(&c,&t);assert(released==3&&!((struct slot*)t.driver)->levels);
+    backend_v71=1; t.mipmap=0;
+    for (base_pitch=1024; base_pitch<=1028; base_pitch+=4) {
+        t.bytesperrow=base_pitch; created=updated=0;
+        assert(!upload(&c,&t,0,0,64,64));
+        assert(t.resident && created==1 && updated==(base_pitch>1024));
+        assert(!d.e.create_pitch);
+        unload(&c,&t);
+    }
+    puts("PASS Pi 5 native CREATE: seven mip levels, subsequent UPDATE, padded 64 KiB boundary and fallback");
     assert(!lock_depth);free(t.driver);
     puts("PASS actual mip driver upload: public mipmaps[0]=level1, complete chain, per-level update, dimensions/stride/addresses, retry, partial-chain release, no-mip last clamp in both callbacks");
 }

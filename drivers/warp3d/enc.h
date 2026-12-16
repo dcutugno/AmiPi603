@@ -33,10 +33,12 @@
 struct enc_batch {
     struct enc* pending;
     void (*guard)(int enter);
+    unsigned skip_empty, finished;
 };
 
 struct enc {
     struct enc_batch* batch;               /* optional, shared by all driver contexts */
+    uint32_t create_format, create_pitch; /* nonzero pitch requests one native CREATE */
     uint32_t *cmd, *vtx;                    /* where the driver writes */
     uint32_t cmd_ea, vtx_ea;                /* the same places as the guest CPU addresses them */
     uint32_t (*submit)(uint32_t ea, uint32_t bytes); /* returns the status register */
