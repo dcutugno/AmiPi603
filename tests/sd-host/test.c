@@ -226,7 +226,7 @@ static void card_command(uint32_t cmd)
     if (!SD_PRE_ERASE && index == 23) abort();
     if (index == 6 && (cmd & 0x00200000)) {
         if (!SD_HIGH_SPEED || last_index == 55 || !(reg_c0 & 2) || (reg_c0 & 4)
-            || clock_hz(reg_c1) != 25000000 || reg_blk != ((1u << 16) | 64)
+            || clock_hz(reg_c1) > 25000000 || clock_hz(reg_c1) <= 12500000 || reg_blk != ((1u << 16) | 64)
             || (reg_arg != 0x00fffff1 && reg_arg != 0x80fffff1)) {
             fprintf(stderr, "model: invalid CMD6 status transfer/order\n"); abort();
         }
@@ -1328,6 +1328,11 @@ static void stage4_tests(void)
     fresh(1); clock_refreshed = 0; init();
     CHECK("no rate ever read: the card stays down instead of guessing", !drive_size && io_error == ST_IO);
     clock_refreshed = 0; model_mailbox_busy = 0;
+    /* A Pi 4 Model B reported 250000496 Hz (AmiPi603 issue #1, 0.2.3): a PLL rate is not a round number */
+    fresh(1); model_base_clock = 250000496; init();
+    CHECK("a rate just above 250 MHz is accepted", drive_size == PART_SIZE && base_clock == 250000496
+          && clock_hz(reg_c1) <= (SD_HIGH_SPEED ? SD_HS_HZ : 25000000u));
+    clock_refreshed = 0;
     puts("group 26c: EMMC2 clock re-read at takeover, busy mailbox fallback");
 
     /* 27. Command/R1 errors and software silence are not controller data faults. */

@@ -567,8 +567,11 @@ static int card_init_once(void)
     if (gate() & SD_DENIED) return failure(ST_IO);
     /* The mailbox can be busy (V3D, USB start-up). A rate read at an earlier takeover of this session
        is still right; the start-up sample is not, so without one the card stays down this time. */
-    if ((rate < 10000000 || rate > 250000000) && clock_refreshed) rate = base_clock;
-    if (rate < 10000000 || rate > 250000000)
+    /* The firmware reports the PLL's real rate, not a round number: 250000496 Hz on one Pi 4 Model B.
+       The bounds only catch a failed mailbox call; the divider copes with any rate inside them. */
+    const int rate_ok = rate >= 10000000 && rate <= 300000000;
+    if (!rate_ok && clock_refreshed) rate = base_clock;
+    else if (!rate_ok)
         return failure(ST_IO);
     if (rate != base_clock)
         kprintf("[SD] EMMC2 clock at takeover %d Hz (was %d)\n", rate, base_clock);
