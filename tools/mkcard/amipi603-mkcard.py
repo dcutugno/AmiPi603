@@ -16,7 +16,7 @@ import os4_updates
 import os4_install
 import rdb_order
 import wifi_container
-from iso9660 import ISO
+from iso9660 import ISO, amiga_name
 
 MIB = 1024 * 1024
 BOOT_START = 2048
@@ -239,6 +239,15 @@ def amiga_image(path, tree, ffs, live, install_mb):
     run(xdftool.main, ['open', 'part=DH0', '+', 'format', os4_install.VOLUME_NAME, 'DOS7'])
     for p in sorted(tree.iterdir()):
         run(xdftool.main, ['open', 'part=DH0', '+', 'write', str(p)])
+    # Restore escaped host names; deepest first so parent paths are still the host names.
+    escaped = sorted((p.relative_to(tree).as_posix() for p in tree.rglob('*') if amiga_name(p.name) != p.name),
+                     key=lambda rel: -rel.count('/'))
+    renames = ['open', 'part=DH0']
+    for rel in escaped:
+        parent, _, name = rel.rpartition('/')
+        renames += ['+', 'rename', rel, (parent + '/' if parent else '') + amiga_name(name)]
+    if escaped:
+        run(xdftool.main, renames)
     if install_mb:
         run(xdftool.main, ['open', 'part=DH1', '+', 'format', 'Work', 'DOS7'])
 

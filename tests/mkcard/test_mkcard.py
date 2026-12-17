@@ -122,7 +122,10 @@ class CardTests(unittest.TestCase):
                      'System/L/FastFileSystem': b'synthetic filesystem payload' + bytes(100),
                      'System/Devs/Monitors/CVisionPPC': b'synthetic monitor',
                      'System/Devs/Monitors/CVisionPPC.info': bytes(icon),
-                     'System/S/Startup-Sequence': b'Echo synthetic fixture\n'}
+                     'System/S/Startup-Sequence': b'Echo synthetic fixture\n',
+                     # Names Windows forbids must survive into the Amiga image unchanged.
+                     'System/Prefs/Env-Archive/MUI/<<Global>>.prefs': b'synthetic MUI prefs',
+                     'System/Odd|Dir/a?b*"c%41': b'nested escaped names'}
             from test_install import disc_extras
             files.update(disc_extras())
             if with_updates:
@@ -232,7 +235,9 @@ class CardTests(unittest.TestCase):
                     ('Devs/NetInterfaces/AmigaPPCNet', b'device=amigappc-net.device\nunit=0\nconfigure=dhcp\n'),
                     ('Prefs/Env-Archive/Warp3D/HWDriver', b'W3D_AmigaPPC.library\n'),
                     ('Kickstart/KickLayout-A1200', b'MODULE Kickstart/A1200/scsi.device_ppc.kmod\nMODULE Kickstart/amigappc-sd.device\n' + updated_layout + (b'MODULE Kickstart/amigappc-usb.device\n' if with_usb else b'')),
-                    ('Kickstart/diskboot.config', b'example.device 1 1\namigappc-sd.device 1 1\n')]:
+                    ('Kickstart/diskboot.config', b'example.device 1 1\namigappc-sd.device 1 1\n'),
+                    ('Prefs/Env-Archive/MUI/<<Global>>.prefs', b'synthetic MUI prefs'),
+                    ('Odd|Dir/a?b*"c%41', b'nested escaped names')]:
                 extracted = tmp / 'readback'
                 with contextlib.redirect_stdout(io.StringIO()):
                     result = xdftool.main([str(hdf), 'open', 'part=DH0', '+', 'read', relative, str(extracted)])

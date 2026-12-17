@@ -5,9 +5,22 @@ Only regular files/directories are extracted. Symlinks, relocation, multi-extent
 files, duplicate names and unsafe paths are rejected rather than approximated.
 """
 from pathlib import Path
+import re
 import struct
 
 SECTOR = 2048
+# Amiga names may contain characters Windows forbids (MUI's "<<Global>>.prefs").
+# They are stored as %XX in the host tree and restored when the Amiga image is written.
+HOST_ESCAPED = '%<>"|?*'
+
+
+def host_name(name):
+    return ''.join('%%%02X' % ord(c) if c in HOST_ESCAPED else c for c in name)
+
+
+def amiga_name(name):
+    codes = '|'.join('%02X' % ord(c) for c in HOST_ESCAPED)
+    return re.sub('%(' + codes + ')', lambda x: chr(int(x[1], 16)), name)
 
 
 def number(data, offset):
@@ -158,7 +171,7 @@ class ISO:
                         or name.casefold() in names):
                     raise ValueError('unsafe or duplicate ISO filename')
                 names.add(name.casefold())
-                path = dest / name
+                path = dest / host_name(name)
                 if r[25] & 2:
                     path.mkdir()
                     walk(r, path, depth + 1)
