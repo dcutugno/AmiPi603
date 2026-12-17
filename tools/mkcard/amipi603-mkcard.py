@@ -129,12 +129,13 @@ def install(system, artifacts, disc):
         if usb_module.casefold() not in active:
             text = text.rstrip() + '\n' + usb_module + '\n'
         shutil.copyfile(usb, directory(system, 'Kickstart') / USB_DRIVER)
-    layout.write_text(text, encoding='latin-1')
+    # Keep AmigaOS text files in the same format on every host.
+    layout.write_text(text, encoding='latin-1', newline='\n')
     config = find(kick, 'diskboot.config')
     text = config.read_text(encoding='latin-1')
     if 'amigappc-sd.device' not in text:
         text = text.rstrip() + '\namigappc-sd.device 1 1\n'
-    config.write_text(text, encoding='latin-1')
+    config.write_text(text, encoding='latin-1', newline='\n')
     for name, destination in DRIVERS.items():
         parent, name_on_disk = destination.rsplit('/', 1)
         shutil.copyfile(artifacts / name, directory(system, parent) / name_on_disk)
@@ -142,7 +143,8 @@ def install(system, artifacts, disc):
     shutil.copyfile(find(disc, 'Installation-Files/RTG'), monitors / 'AmigaPPCRTG')
     (monitors / 'AmigaPPCRTG.info').write_bytes(monitor_icon(find(disc, 'Installation-Files/RTG.info').read_bytes()))
     interfaces = directory(system, 'Devs/NetInterfaces')
-    (interfaces / 'AmigaPPCNet').write_text('device=amigappc-net.device\nunit=0\nconfigure=dhcp\n', encoding='ascii')
+    (interfaces / 'AmigaPPCNet').write_text(
+        'device=amigappc-net.device\nunit=0\nconfigure=dhcp\n', encoding='ascii', newline='\n')
     # First boot only: put Workbench on the RTG (HDMI) screen, 1024x768x16, with the user's own copy of the
     # tool the Live CD uses for the same purpose; IPrefs then opens Workbench there.
     shutil.copyfile(find(disc, 'Installation-Support/BuildScreenModePrefs'), find(system, 'C') / 'BuildScreenModePrefs')
@@ -152,9 +154,9 @@ def install(system, artifacts, disc):
         if '\nIPrefs\n' not in text:
             raise ValueError('IPrefs line not found in S/Startup-Sequence')
         text = text.replace('\nIPrefs\n', '\n' + FIRST_BOOT_SCREEN + 'IPrefs\n', 1)
-        startup.write_text(text, encoding='latin-1')
+        startup.write_text(text, encoding='latin-1', newline='\n')
     saved_env = directory(system, 'Prefs/Env-Archive/Warp3D')
-    (saved_env / 'HWDriver').write_text('W3D_AmigaPPC.library\n', encoding='ascii')
+    (saved_env / 'HWDriver').write_text('W3D_AmigaPPC.library\n', encoding='ascii', newline='\n')
     for item in saved_env.iterdir():
         if item.name.casefold() == 'cpudriver':
             item.unlink()  # Only the temporary extracted copy is changed.
@@ -166,7 +168,8 @@ def boot_tree(args, target, files):
     for name, data in files.items():
         # Device-tree overlays from the Raspberry Pi firmware go to overlays/, everything else to the root.
         (target / ('overlays/' + name if name.endswith('.dtbo') else name)).write_bytes(data)
-    (target / 'SHA256SUMS.json').write_text(json.dumps({n: hashlib.sha256(d).hexdigest() for n, d in files.items()}, indent=2) + '\n')
+    firmware_hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    (target / 'SHA256SUMS.json').write_text(json.dumps(firmware_hashes, indent=2) + '\n', newline='\n')
     shutil.copyfile(args.artifacts / 'AmiPi603.img', target / 'AmiPi603.img')
     shutil.copyfile(args.artifacts / 'emu68.dtbo', target / 'overlays/emu68.dtbo')
     kick = args.kickstart.read_bytes()
@@ -200,7 +203,7 @@ dtoverlay=""" + ','.join(options) + """
 # Treat this card as sensitive when credentials are present. Do not share it.
 # The Paula copy on HDMI starts by itself with the release firmware (built with PPC_PAULA_HDMI_AUTOSTART=ON).
 """
-    (target / 'config.txt').write_text(config, encoding='ascii')
+    (target / 'config.txt').write_text(config, encoding='ascii', newline='\n')
 
 
 def fat_image(path, source):

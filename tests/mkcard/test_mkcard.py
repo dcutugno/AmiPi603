@@ -173,6 +173,8 @@ class CardTests(unittest.TestCase):
                 self.assertEqual(m.wifi_container.parse(initramfs), {n: fixtures[n] for n in m.wifi_container.NAMES})
                 self.assertIn(b'initramfs rom-bppc.bin', fat.readbytes('config.txt'))
                 config = fat.readbytes('config.txt')
+                self.assertNotIn(b'\r', config)
+                self.assertNotIn(b'\r', fat.readbytes('SHA256SUMS.json'))
                 # The reference configuration: Bluetooth off, wired network, PPC board, interrupt gate, timebase.
                 self.assertIn(b'dtoverlay=disable-bt\ndtoverlay=emu68,ethernet,ppc_enable,blizzard_ppc,int2_gate,ppc_tb_mul=12\n', config)
                 self.assertNotIn(b'emu68,rc', config)
