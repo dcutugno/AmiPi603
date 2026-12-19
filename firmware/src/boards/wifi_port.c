@@ -222,6 +222,9 @@ int WiFiService(void)
         else if (dt_find_property(e, "ethernet")) {
             /* the cable instead of the radio; the link comes and goes with it */
             wired = 1;
+#if PPC_RC_LATE
+            { void RCLate(void); RCLate(); kprintf("[NET] diagnostic: controller start asked by the guest, remote control follows\n"); }
+#endif
             if (GenetStart())
                 state = ST_FAILED;
             else {

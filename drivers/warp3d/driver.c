@@ -111,8 +111,8 @@ struct dctx {
 static uint32_t submit(uint32_t ea, uint32_t bytes)
 {
     uint32_t status;
-    /* Address and length are one transaction; the ARM side runs the buffer during the second
-     * write, so interrupts are off for three accesses, not for the rendering. */
+    /* Keep ADDRESS, SUBMIT and STATUS together. The firmware runs SUBMIT
+     * synchronously, so any GPU waits in that write also delay Enable. */
     sys->Disable(sys);
     unsigned measure = driver_base->measuring;
     uint32_t start = measure ? profileClock() : 0;

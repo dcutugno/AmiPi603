@@ -1980,6 +1980,22 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
     {
         uint8_t cpuctx = local_translator.getCTX();
         local_translator.emit(ldr64_offset(cpuctx, tmp2, __builtin_offsetof(PPCState, INT64)));
+#if PPC_BRIDGE && PPC_BRIDGE_LOOP_POLL
+        // Only the dispatcher mirrors the external line into INT64. Do not
+        // loop back across a new board event. Compare raw words without
+        // changing NZCV. The dispatcher re-reads the event before consuming it.
+        uint8_t seq = local_translator.allocARMRegister();
+        uint8_t seen = local_translator.allocARMRegister();
+        local_translator.emit({
+            ldr64_offset(cpuctx, seq, __builtin_offsetof(PPCState, bridge_seq)),
+            ldr_offset(cpuctx, seen, __builtin_offsetof(PPCState, bridge_seen_raw)),
+            ldr_offset(seq, seq, 0),
+            eor_reg(seq, seq, seen, LSL, 0),
+            orr64_reg(tmp2, tmp2, seq, LSL, 0)
+        });
+        local_translator.freeARMRegister(seen);
+        local_translator.freeARMRegister(seq);
+#endif
     }
 
 #if EMU68_INSN_COUNTER

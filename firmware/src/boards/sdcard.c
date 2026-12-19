@@ -89,6 +89,9 @@ enum { ST_OK, ST_ABSENT, ST_RANGE, ST_IO, ST_RETRY, ST_TIMEOUT, ST_CARD, ST_PROT
 #ifndef SD_HIGH_SPEED
 #define SD_HIGH_SPEED 1
 #endif
+#ifndef SD_READ_RECOVERY
+#define SD_READ_RECOVERY 1         /* a failed read lowers the clock one step, down to 12.5 MHz */
+#endif
 #ifndef SD_HS_HZ
 #define SD_HS_HZ 50000000
 #endif
@@ -101,6 +104,16 @@ static uint32_t base_clock, drive_start, drive_size, reg_lba, reg_count, reg_buf
 static _Atomic uint32_t status = ST_ABSENT;
 static uint8_t tried, block_addressed, whole_card, pending, latched, multi_active;
 static uint8_t high_speed, high_speed_failed, fallback_reported;
+#if SD_READ_RECOVERY
+/* Only a failed read may request these changes. Never change clocks
+   in flight, replay a write or continue with unchecked media. */
+static uint8_t slow_read_clock, read_stop_failed;
+static void reduce_read_clock(void)
+{
+    if (high_speed) high_speed_failed = 1;
+    else slow_read_clock = 1;
+}
+#endif
 static uint8_t clock_refreshed;                 /* base_clock was read after the 68k driver had its turn */
 static uint32_t rca, cid[4], io_error, active_cmd;
 static const char *phase;
@@ -329,6 +342,14 @@ static int event(uint32_t bit, uint64_t timeout_us)
         const uint32_t errors = rd(INTERRUPT);
         if (high_speed && (errors & (7u << 20))) /* data timeout, CRC or end bit; not command errors */
             high_speed_failed = 1;
+#if SD_READ_RECOVERY
+        if ((active_cmd == 17 || active_cmd == 18) && (errors & (1u << 17)))
+            reduce_read_clock();                 /* host detected a response CRC error */
+        if (active_cmd == 18 && bit == INT_DATA_DONE && (errors & (1u << 24))) {
+            read_stop_failed = 1;                /* automatic CMD12 at end of a read */
+            reduce_read_clock();
+        }
+#endif
         return failure(errors & ((1u << 16) | (1u << 20)) ? ST_TIMEOUT : ST_IO);
     }
     return 1;
@@ -381,6 +402,12 @@ static int command_until(uint32_t cmd, uint32_t arg, uint64_t end)
             wr(INTERRUPT, INT_CMD_DONE);
             return 0;
         }
+#if SD_READ_RECOVERY
+        /* R1 COM_CRC_ERROR is reported by the card, possibly with
+           INT_CMD_DONE alone. Do not mask it or accept the buffer. */
+        if ((active_cmd == 17 || active_cmd == 18) && (response & R1_ERRORS) == (1u << 23))
+            reduce_read_clock();
+#endif
         if (response & R1_ERRORS)
             return failure(response & R1_WP ? ST_PROTECTED : ST_CARD);
     }
@@ -501,6 +528,12 @@ static int transfer(uint32_t lba, uint32_t count, uint8_t *buffer, int write)
 
 static int select_high_speed(void)
 {
+#if SD_READ_RECOVERY
+    if (slow_read_clock) {
+        kprintf("[SD] read recovery: 12.5 MHz ceiling until reset\n");
+        return 1;
+    }
+#endif
     if (!SD_HIGH_SPEED || high_speed_failed) {
         if (high_speed_failed && !fallback_reported) {
             kprintf("[SD] high speed: fell back to 25 MHz until reset\n");
@@ -634,7 +667,11 @@ static int card_init_once(void)
     if (!command(CMD(7, R1B), rca) || !command(CMD(55, R1), rca) || !command(CMD(6, R1), 2))
         return 0;
     wr(CONTROL0, rd(CONTROL0) | 2);             /* four data lines, after ACMD6 accepted */
+#if SD_READ_RECOVERY
+    if (!set_clock(slow_read_clock ? 12500000 : 25000000))
+#else
     if (!set_clock(25000000))
+#endif
         return 0;
     if (!block_addressed && !command(CMD(16, R1), 512))
         return 0;
@@ -667,7 +704,16 @@ static int card_init_once(void)
    fails with a data CRC/timeout. select_high_speed() then stays at 25 MHz; bring the card up once more. */
 static int card_init(void)
 {
+#if SD_READ_RECOVERY
+    const int was_slow = slow_read_clock;
     if (card_init_once()) return 1;
+    if (!was_slow && slow_read_clock && !(gate() & SD_DENIED)) {
+        io_error = 0;
+        return card_init_once();
+    }
+#else
+    if (card_init_once()) return 1;
+#endif
     /* Only a bring-up that switched to 50 MHz and then lost data: never doubles a failed recovery. */
     if (!high_speed || !high_speed_failed || (gate() & SD_DENIED)) return 0;
     io_error = 0;
@@ -682,6 +728,17 @@ static int recover(void)
     io_error = 0;
     if (multi_active)
         stopped = command(CMD(12, R1B | 0x00c00000), 0); /* SDHCI abort command */
+#if SD_READ_RECOVERY
+    /* The controller may already have stopped CMD18. Only on the exact
+       Auto-CMD12 + manual stop timeout sequence for a completed read
+       allow CMD13 to prove READY/TRAN after a successful line reset.
+       A failed CMD13, CID or partition check still closes the port. */
+    if (!stopped && read_stop_failed && active_cmd == 12 && io_error == ST_TIMEOUT) {
+        stopped = 1;
+        io_error = 0;
+    }
+    read_stop_failed = 0;
+#endif
     phase = "line-reset";
     wr(CONTROL1, rd(CONTROL1) | RESET_LINES);
     if (!wait(CONTROL1, RESET_LINES, 0, 100000))
@@ -702,6 +759,9 @@ void SDReset(void)
 {
     tried = pending = latched = multi_active = 0;
     high_speed = high_speed_failed = fallback_reported = 0;
+#if SD_READ_RECOVERY
+    slow_read_clock = read_stop_failed = 0;
+#endif
     drive_start = drive_size = rca = io_error = 0;
     reg_lba = reg_count = reg_buffer = retry_address = 0;
     __atomic_store_n(&published_lba, 0, __ATOMIC_RELEASE);

@@ -192,9 +192,25 @@ void USBWorker(void) {
         dt_find_property(dt_find_node("/emu68"),"usb-read-only")!=0);
     diag.guest_enabled=1;diag.guest_read_only=guest_port.read_only;
     usbDiagSnapshot(&diag);
+#if PPC_NET_CORE1
+    { extern volatile uint8_t rc_net_core1; rc_net_core1=PPC_NET_CORE1==1; } /* 2: diagnostic, both cores serve */
+    logLine(0,"[NET] cable and remote control served by core 1\n");
+#endif
     for(;;) {
+#if PPC_NET_CORE1
+        extern volatile uint32_t rc_core1_stage;
+        rc_core1_stage=1;
+        { extern void NetWiredService(void); NetWiredService(); }
+        rc_core1_stage=2;
+#endif
         service(0);uint64_t now=micros(0);
+#if PPC_NET_CORE1
+        rc_core1_stage=3;
+#endif
         if(diag.phase==2 && now>=next_poll) { (void)usbDiagPoll(&diag);usbPortPublish(&guest_port);diag.guest_units=guest_port.next_unit;diag.yields=work.checks;diag.max_gap=work.max_gap;usbDiagSnapshot(&diag);next_poll=micros(0)+10000; }
+#if PPC_NET_CORE1
+        rc_core1_stage=4;
+#endif
         usbPortStep(&guest_port);
     }
 }

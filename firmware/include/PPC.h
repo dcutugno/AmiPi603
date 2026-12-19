@@ -123,6 +123,10 @@ struct PPCState
     // Zero means no pending result; 1 means double, 897 means single. Keep old ABI offsets intact.
     uint64_t fprf_result;
     uint32_t fprf_pending;
+#if PPC_BRIDGE && PPC_BRIDGE_LOOP_POLL
+    const volatile uint32_t *bridge_seq;
+    uint32_t bridge_seen_raw;
+#endif
 };
 
 #if PPC_FAST_INDIRECT_ACTIVE

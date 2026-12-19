@@ -288,6 +288,12 @@ void PPCBridgeEvents(struct PPCState *ctx)
     do
     {
         seen_event = get(BR_EVENT_SEQ);
+#if PPC_BRIDGE_LOOP_POLL
+        // Cache exactly the acknowledged generation. A fresh read could lose a racing event.
+        // PPCBridgeInit leaves an event pending, so this runs before any translated block.
+        ctx->bridge_seen_raw = LE32(seen_event);
+        ctx->bridge_seq = &br[BR_EVENT_SEQ];
+#endif
 
         if (get(BR_MAP_SEQ) != seen_map)
         {

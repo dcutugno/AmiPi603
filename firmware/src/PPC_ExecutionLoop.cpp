@@ -64,6 +64,10 @@ __attribute__((aligned(4096))) uint8_t ppc_tmp_stack[65536];
 __attribute__((aligned(4096))) 
 #include "ppc_rom.h"
 
+#if PPC_WATCHDOG
+extern "C" void RCWatchToMemory(void);     /* three cache operations, no SIMD */
+#endif
+
 Emu68::List<PPCTranslationUnit> ICache[EMU68_HASHSIZE] __attribute__((aligned(256)));
 Emu68::List<TranslationUnitLRU> LRU;
 extern TLSF jit_ppc;
@@ -541,6 +545,12 @@ void PPCMainLoop()
         __atomic_store_n(&ppc_heartbeat.pc, PC, __ATOMIC_RELAXED);
         __atomic_store_n(&ppc_heartbeat.msr, ctx->MSR, __ATOMIC_RELAXED);
         __atomic_store_n(&ppc_heartbeat.ticks, heartbeat_ticks, __ATOMIC_RELEASE);
+#if PPC_WATCHDOG == 1 || PPC_WATCHDOG == 3
+        {
+            static uint64_t written;
+            if (heartbeat_ticks - written > 10000000) { written = heartbeat_ticks; RCWatchToMemory(); }
+        }
+#endif
 #endif
 
 #if !defined(PISTORM_ANY_MODEL) && !PPC_SYSTEM_MODE
@@ -620,6 +630,15 @@ void PPCMainLoop()
                     uint64_t t1; __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(t1));
                     ppc_time[1] += t1 - t0; ppc_time_n[1]++;
                 }
+#elif PPC_IRQ_LAT
+                {
+                    /* diagnostic, printed with the [IRQ] line: MMU operations and tlbie alone, count and timer ticks */
+                    uint64_t t0; __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(t0));
+                    PPCMMUOp(ctx, op);
+                    uint64_t t1; __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(t1));
+                    mmu_lat[0]++; mmu_lat[1] += t1 - t0;
+                    if (op == MMU_OP_TLBIE) { mmu_lat[2]++; mmu_lat[3] += t1 - t0; }
+                }
 #else
                 PPCMMUOp(ctx, op);
 #endif
@@ -647,6 +666,20 @@ void PPCMainLoop()
                 if (ctx->MSR & MSR_EE) {
                     vector = 0x500;
                 }
+#if PPC_IRQ_LAT
+                // No C call here. 54 ticks per microsecond on the Pi 4.
+                if (ppc_irq_lat.raised) {
+                    if (!vector) ppc_irq_lat.waited_ee = 1;
+                    else {
+                        const uint64_t d = heartbeat_ticks - ppc_irq_lat.raised;
+                        const uint32_t us = heartbeat_ticks < ppc_irq_lat.raised ? 0 : d / 54;
+                        const unsigned b = us < 100 ? 0 : us < 1000 ? 1 : us < 5000 ? 2 : us < 20000 ? 3 : us < 50000 ? 4 : 5;
+                        ppc_irq_lat.bucket[b]++; ppc_irq_lat.ee[b] += ppc_irq_lat.waited_ee;
+                        if (us > ppc_irq_lat.worst) { ppc_irq_lat.worst = us; ppc_irq_lat.worst_pc = PC; ppc_irq_lat.worst_ee = ppc_irq_lat.waited_ee; }
+                        ppc_irq_lat.waited_ee = 0; ppc_irq_lat.raised = 0;
+                    }
+                }
+#endif
             }
             else if (ctx->INT.DEC) {
                 if (ctx->MSR & MSR_EE) {

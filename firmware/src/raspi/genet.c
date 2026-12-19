@@ -99,13 +99,33 @@ int GenetLink(void)
     return up;
 }
 
+/*
+    What the controller start needs from a quiet machine, done at boot before the other cores run: the registers in
+    the address space (the mapping splits a block the other cores use) and the address of the board (a question to
+    the firmware of the Pi, whose mailbox the other cores share). The guest starts the controller later, from the
+    core that also copies its screen; doing both only then stopped the boot on hardware whenever "rc" was not set.
+*/
+void GenetMap(void)
+{
+    static uint8_t mapped;
+
+    if (mapped)
+        return;
+    mmu_map(MAP_PHYS, MAP_VIRT, 0x200000, MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
+    get_board_mac(genet_mac);
+    mapped = 1;
+}
+
 /* Bring the controller up. 0 if it is there; the link may come later */
 int GenetStart(void)
 {
     if (started)
         return 0;
 
-    mmu_map(MAP_PHYS, MAP_VIRT, 0x200000, MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
+    GenetMap();
+#if PPC_RC_LATE
+    kprintf("[ETH] diagnostic: registers mapped\n");
+#endif
     if ((rd(0) >> 24 & 15) != 6) {
         kprintf("[ETH] no GENET v5 controller (revision register %08x)\n", rd(0));
         return -1;
@@ -123,7 +143,6 @@ int GenetStart(void)
     wr(RBUF_TBUF_SIZE_CTRL, 1);
     wr(SYS_PORT_CTRL, 3);                               /* external gigabit PHY */
 
-    get_board_mac(genet_mac);
     wr(UMAC_MAC0, (genet_mac[0] << 24) | (genet_mac[1] << 16) | (genet_mac[2] << 8) | genet_mac[3]);
     wr(UMAC_MAC1, (genet_mac[4] << 8) | genet_mac[5]);
 

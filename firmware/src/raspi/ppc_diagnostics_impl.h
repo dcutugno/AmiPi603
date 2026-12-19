@@ -9,6 +9,11 @@
 
 #if PPC_BOARD
 struct PPCHeartbeat ppc_heartbeat;
+#if PPC_IRQ_LAT
+struct PPCIrqLat ppc_irq_lat;
+volatile uint32_t rtg_lat[3];
+uint32_t mmu_lat[4];
+#endif
 uint32_t* ppc_diagnostic_msr;
 uint32_t ppc_host_fault_mask;
 
@@ -48,6 +53,10 @@ static DIAG_INTEGER void diagLog(const char* text, uint32_t length)
     for (uint32_t i = 0; i < length; i++) {
         log_ring[(at + i) % LOG_SIZE] = text[i];
     }
+#if PPC_WATCHDOG == 1
+    log_to_memory(at + length - 1);
+    if (length > 448) log_to_memory(at + length - 449);
+#endif
     __atomic_thread_fence(__ATOMIC_RELEASE);
 }
 

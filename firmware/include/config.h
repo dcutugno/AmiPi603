@@ -119,6 +119,10 @@
 
 /* Wake experiments, off: on the A1200 they cost about 14 % of PPC speed and did not cure the late wake-ups
    (those were lock starvation, see sd_reset_service in boards/blizzardppc.c). */
+/* Let translated inner loops observe board events (the interrupt line) without leaving each iteration. */
+#ifndef PPC_BRIDGE_LOOP_POLL
+#define PPC_BRIDGE_LOOP_POLL    0
+#endif
 #ifndef PPC_BRIDGE_IDLE_EXIT
 #define PPC_BRIDGE_IDLE_EXIT    0       /* Dispatch loops without guest memory accesses */
 #endif
@@ -133,6 +137,41 @@
     Ways per set of the software loaded TLB in system mode. The 603e has 2. More ways mean fewer TLB miss exceptions,
     software cannot tell the difference except by timing.
 */
+/*
+    Diagnostic watchdog of the housekeeper core. The housekeeper arms the hardware watchdog of the Pi and
+    feeds it; when it stops for 15 seconds the Pi restarts by itself, without loss of power, and the next
+    start prints the end of the console log of the run before (the old copy of the kernel is still in
+    memory then). Off by default: a build for tracing hangs, not for a release.
+*/
+/* 2: feed the hardware watchdog only, without the stage record and the cache flushes.
+   3: 2 plus the periodic push to memory from the PPC core. 4: 2 plus the housekeeper stage record.
+   5: 2 plus the housekeeper stage record pushed to memory by the housekeeper itself.
+   On hardware levels 1 and 3 hid a hang for two hours; level 2 did not. */
+#ifndef PPC_WATCHDOG
+#define PPC_WATCHDOG            0
+#endif
+
+/* 1: once the worker of core 1 (SD, USB) runs its loop, it serves the cable and the remote control instead of the
+   housekeeper (core 2). Commands tied to core 2 (J, O, G, T, Y, z) are handed back to it. Needs PPC_USB. */
+/* Diagnostic: time from the board raising the external interrupt of the PPC to the selection of vector 0x500,
+   as a histogram on the console every 10 s. Timer of the Pi 4 (54 MHz) assumed. */
+#ifndef PPC_IRQ_LAT
+#define PPC_IRQ_LAT             0
+#endif
+
+#ifndef PPC_RC_LATE
+#define PPC_RC_LATE 0       /* diagnostic: 1 maps and starts the Ethernet controller only when the guest asks (as without "rc")
+                               and turns the remote control on at that moment, to see a boot without "rc";
+                               2 keeps the mapping at boot and only turns the remote control on then */
+#endif
+#ifndef PPC_NET_CORE1
+#define PPC_NET_CORE1           0
+#endif
+#ifndef PPC_NET_ALWAYS
+#define PPC_NET_ALWAYS          0       /* 1: bring the Ethernet controller up at power-on and take its frames even when neither
+                                           "rc" nor the guest asked for it, so a boot runs the same way with and without "rc" */
+#endif
+
 /*
     Test bench: counters and timers of the slow paths (lookups of blocks, MMU operations, data aborts, accesses to the
     board and the bus), printed with every twelfth state dump of the remote control, and the statistics of the network

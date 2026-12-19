@@ -22,4 +22,11 @@ assert re.search(r'#define WIFI_STATUS_NETWORKS 24\b', status)
 assert 'psk' not in status.lower()
 for relative in ('src/wifi/control.c', 'src/wifi/wifi.c', 'src/wifi/status.h', 'src/boards/wifi_port.c'):
     assert 'Mozilla Public License, v. 2.0' in (root / 'firmware' / relative).read_text()
+# The Ethernet controller is mapped, started and served from power-on, before the "rc" option is looked at:
+# doing any of it once the guest runs stopped boots on hardware.
+rc = (root / 'firmware/src/raspi/rc.c').read_text()
+init = rc[rc.index('void RCInit(void)'):]
+assert init.index('GenetMap();') < init.index('if (!GenetStart()) serving = 1;') < init.index('"rc")')
+assert 'if (!enabled && !net_wired_guest && !dhcp_state && !serving)' in rc
+assert '-DPPC_NET_ALWAYS=1' in (root / 'tools/build/build-firmware.sh').read_text()
 print('PASS: source contracts (sleep, RX level, masks, status size, MPL); no runtime validation')

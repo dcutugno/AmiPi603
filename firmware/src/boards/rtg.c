@@ -333,6 +333,13 @@ int RTGFrame(void)
 
     /* 60 frames a second at most, and no more than half of the time of this core */
     s = now_us() - start;
+#if PPC_IRQ_LAT
+    {
+        /* diagnostic, printed with the [IRQ] line: frames copied, their total and longest copy time */
+        extern volatile uint32_t rtg_lat[3];
+        rtg_lat[0]++; rtg_lat[1] += s; if (s > rtg_lat[2]) rtg_lat[2] = s;
+    }
+#endif
     next = start + (s > 8333 ? 2 * s : 16667);
     return 1;
 }

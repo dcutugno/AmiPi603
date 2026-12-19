@@ -1254,6 +1254,9 @@ void boot(void *dtree)
             Playing with C code without knowledge what will happen to the stack after move is ready
             can result in funny Heisenbugs...
         */
+#if PPC_WATCHDOG
+        { void RCSalvage(intptr_t delta); RCSalvage((intptr_t)0xffffff9000000000ULL + kernel_new_loc - kernel_old_loc); }
+#endif
         move_kernel(kernel_old_loc, kernel_new_loc);
 
         kprintf("[BOOT] Kernel moved, MMU tables updated\n");

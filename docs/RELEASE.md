@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.2.5 — boots with the default options (preview)
+
+- **Fixed: AmigaOS did not boot with the options the card builder writes.** The boot stopped on the PiStorm logo, or the Workbench appeared and froze (issues #1 and #3). The Ethernet controller is now brought up at power-on, with or without `rc` in `config.txt`, and no longer while AmigaOS is already running. If a boot still stops, switch the Amiga off and on again.
+- The wired network is served by another core, and a failed SD read is repeated before the error reaches AmigaOS.
+- Only the firmware changed since 0.2.3: `amipi603-update-boot.py` is enough when the 0.2.3 drivers are installed. Coming from an older version, also run `Update-AmiPi603`.
+
 ## 0.2.4 — SD clock check accepts the rate real boards report (preview)
 
 - **0.2.3 could leave the SD card down.** The clock read at takeover was accepted only up to exactly 250000000 Hz. The Raspberry Pi firmware reports the real PLL rate, and some boards say 250000496 Hz; there the SD port refused to start (issue #1). The accepted range is now 10 to 300 MHz.

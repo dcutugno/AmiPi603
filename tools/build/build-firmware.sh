@@ -16,6 +16,10 @@ AUTOSTART=${AUTOSTART:-ON}
 FLAGS="-DPPC_SO_PROPAGATION=1 -DPPC_SYSTEM_MODE=1 -DPPC_SYSTEM_PVR=0x00070101 -DPPC_TLB_WAYS=8 -DPPC_TLB_SETS_LOG2=12 -DPPC_ITLB_SETS_LOG2=9"
 FLAGS="$FLAGS -DPPC_FLAG_OPT=1 -DPPC_STREAM_UNROLL=1"
 FLAGS="$FLAGS -DPPC_BRIDGE=1 -DPPC_BOARD=1 -DBPPC_RAM_SIZE=0x20000000u -DPPC_FAST_INDIRECT=1"
+# The wired network and the remote console are served by the SD/USB core instead of the housekeeper core.
+FLAGS="$FLAGS -DPPC_NET_CORE1=1"
+# The Ethernet controller is brought up and served from power-on, with or without "rc" in config.txt.
+FLAGS="$FLAGS -DPPC_NET_ALWAYS=1"
 cmake -S "$ROOT/firmware" -B "$BUILD" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DTARGET=raspi64 -DVARIANT=pistorm \
   -DCMAKE_TOOLCHAIN_FILE="$ROOT/firmware/toolchains/aarch64-linux-gnu.cmake" \

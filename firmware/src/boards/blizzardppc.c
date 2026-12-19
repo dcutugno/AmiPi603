@@ -223,6 +223,12 @@ static void rethink(void)
 
     if (get(BR_EXT_IRQ) != (uint32_t)ext) {
         put(BR_EXT_IRQ, ext);
+#if PPC_IRQ_LAT
+        if (ext && !ppc_irq_lat.raised) {
+            uint64_t t; asm volatile("mrs %0, CNTPCT_EL0" : "=r"(t));
+            ppc_irq_lat.raised = t;
+        }
+#endif
         event();
     }
 }

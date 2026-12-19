@@ -61,21 +61,85 @@ static uint8_t log_ring[LOG_SIZE];
 static volatile uint32_t log_total;
 static uint8_t ip[4], enabled, frame[1514];
 static volatile uint8_t busy;
+#if PPC_NET_CORE1
+volatile uint8_t rc_net_core1;          /* set by the worker of core 1: it serves the cable from now on */
+static uint8_t deferred[1514];          /* one request waiting for core 2 */
+static volatile uint32_t deferred_n;
+static volatile uint64_t core1_seen;    /* timer value of the latest turn of core 1 */
+volatile uint32_t rc_core1_stage;       /* where the loop of core 1 is: 1 cable, 2 SD, 3 USB poll, 4 USB port; 11.. inside the cable service */
+#define C1(n) do { if (this_core() == 1) rc_core1_stage = (n); } while (0)
+static unsigned this_core(void) { uint64_t v; asm volatile("mrs %0, MPIDR_EL1" : "=r"(v)); return v & 255; }
+#endif
 uint32_t rc_frames, rc_arp, rc_requests, rc_send_errors, rc_quit;     /* what the service has seen, for its self-test */
 volatile uint8_t net_wired_link;        /* the cable is in */
+static uint8_t serving;                 /* PPC_NET_ALWAYS: the cable is looked at although nobody asked for it */
 volatile uint8_t net_wired_guest;       /* the guest uses the cable: frames which are not ours go to it */
 
 /* Every character of the console of the emulator passes here */
 void ScreenLogPut(uint8_t c);
 
+#if PPC_WATCHDOG
+/* A watchdog restart does not write the data caches out: push the end of the log to memory after every line */
+static inline __attribute__((always_inline, target("general-regs-only"))) void log_to_memory(uint32_t end)
+{
+    for (uint32_t i = 0; i < 512; i += 64)
+        asm volatile("dc cvac, %0" :: "r"(&log_ring[(end - i) % LOG_SIZE]));
+    asm volatile("dc cvac, %0" :: "r"(&log_total));
+}
+#endif
+
 void RCLogPut(char c)
 {
     const uint32_t at = __atomic_fetch_add(&log_total, 1, __ATOMIC_RELAXED);
     log_ring[at % LOG_SIZE] = c;
+#if PPC_WATCHDOG == 1
+    if (c == '\n') log_to_memory(at);
+#endif
     ScreenLogPut(c);
 }
 
 #include "ppc_diagnostics_impl.h"
+
+#if PPC_WATCHDOG
+/*
+    What the run before left behind. RCSalvage() is called before the kernel is moved to the top of memory:
+    the copy of the previous run is still there (same image, same place), unless power was lost.
+    stage: the step of the housekeeper loop in progress; turns: loops it has done.
+*/
+#define RC_WATCH_MAGIC 0x57444f47
+struct RCWatch { uint32_t magic, stage, turns; } rc_watch;
+uintptr_t mmu_virt2phys(uintptr_t addr);
+
+/* Called by the PPC core a few times a second: the housekeeper that stopped cannot write its own state out */
+__attribute__((target("general-regs-only"))) void RCWatchToMemory(void)
+{
+    asm volatile("dc cvac, %0" :: "r"(&rc_watch));
+    asm volatile("dc cvac, %0" :: "r"(&ppc_heartbeat));
+    asm volatile("dc cvac, %0" :: "r"(&ppc_host_fault_mask));
+}
+
+void RCSalvage(intptr_t delta)
+{
+#define OLD(object) ((const typeof(object) *)(delta + (intptr_t)mmu_virt2phys((uintptr_t)&(object))))
+    const struct RCWatch *w = OLD(rc_watch);
+    if (w->magic != RC_WATCH_MAGIC) {
+        kprintf("[LAST] no record of a previous run\n");
+        return;
+    }
+    const uint32_t total = *OLD(log_total), n = total < 6000 ? total : 6000;
+    const uint8_t *ring = (const uint8_t *)OLD(log_ring);
+    const struct PPCHeartbeat *h = OLD(ppc_heartbeat);
+    kprintf("[LAST] previous run: housekeeper stage %d turns %d, host faults %x, PPC last C turn PC=%08x MSR=%08x\n",
+            w->stage, w->turns, *OLD(ppc_host_fault_mask), h->pc, h->msr);
+    kprintf("[LAST] end of its log (%d of %d characters):\n", n, total);
+    for (uint32_t i = total - n; i != total; i++) {
+        const uint8_t c = ring[i % LOG_SIZE];
+        RCLogPut(c == '\n' || (c >= 32 && c < 127) ? c : '.');
+    }
+    kprintf("\n[LAST] end of the previous log\n");
+#undef OLD
+}
+#endif
 
 static uint32_t sum16(const uint8_t *p, uint32_t n)
 {
@@ -126,6 +190,17 @@ static int request(uint8_t *f, uint32_t n)
         f[32] != ip[2] || f[33] != ip[3] || ((f[36] << 8) | f[37]) != PORT)
         return 0;
 
+#if PPC_NET_CORE1
+    /* These touch what only the housekeeper core may: keep one for it, drop the rest (the client asks again) */
+    if (rc_net_core1 && this_core() != 2 && !ppcHostFaults() &&
+        (p[0] == 'J' || p[0] == 'O' || p[0] == 'G' || p[0] == 'T' || p[0] == 'Y' || p[0] == 'z')) {
+        if (!__atomic_load_n(&deferred_n, __ATOMIC_ACQUIRE)) {
+            for (uint32_t i = 0; i < n; i++) deferred[i] = f[i];
+            __atomic_store_n(&deferred_n, n, __ATOMIC_RELEASE);
+        }
+        return 1;
+    }
+#endif
     rc_requests++;
     {
         /* the answer: command, length of what follows (2 bytes), data */
@@ -324,6 +399,15 @@ static int request(uint8_t *f, uint32_t n)
                 break;
             }
 #endif
+#if PPC_WATCHDOG
+            case 'z':                       /* test of the watchdog: this core stops here for good */
+                kprintf("[RC] watchdog test: housekeeper stops\n");
+#if PPC_NET_CORE1
+                deferred_n = 0;
+                __atomic_clear(&busy, __ATOMIC_RELEASE);    /* core 1 keeps serving the console */
+#endif
+                for (;;) asm volatile("wfe");
+#endif
             case 'Q':                       /* self-test: stop serving and go on with the boot */
                 rc_quit = 1;
                 break;
@@ -423,11 +507,51 @@ void NetWiredService(void)
     uint64_t now;
     uint32_t n;
 
-    if (!enabled && !net_wired_guest && !dhcp_state)
+    if (!enabled && !net_wired_guest && !dhcp_state && !serving)
         return;
+#if PPC_NET_CORE1
+    {
+        uint64_t t, freq;
+        asm volatile("mrs %0, CNTPCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(t), "=r"(freq));
+        if (this_core() == 1) __atomic_store_n(&core1_seen, t, __ATOMIC_RELEASE);
+        /* signed: core 1 may store a later time between the two reads here */
+        else if (rc_net_core1 && this_core() == 2 && (int64_t)(t - __atomic_load_n(&core1_seen, __ATOMIC_ACQUIRE)) > (int64_t)freq) {
+            /* core 1 has not come by for a second (long SD or USB operation, or it stopped): serve as before */
+            static uint64_t said;
+            if (t - said > freq) {
+                said = t;                   /* once a second while it lasts */
+                kprintf("[NET] core 1 silent for 1 s at stage %d, core 2 serves the cable meanwhile\n", rc_core1_stage);
+            }
+            goto serve;
+        }
+    }
+    if (rc_net_core1 && this_core() == 2 && !ppcHostFaults()) {
+        /* core 1 has the cable: only the requests it kept for this core */
+        if ((n = __atomic_load_n(&deferred_n, __ATOMIC_ACQUIRE)) && !__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) {
+            for (uint32_t i = 0; i < n; i++) frame[i] = deferred[i];
+            request(frame, n);
+            __atomic_store_n(&deferred_n, 0, __ATOMIC_RELEASE);
+            __atomic_clear(&busy, __ATOMIC_RELEASE);
+        }
+        return;
+    }
+serve:
+#endif
     if (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE))
         return;
     asm volatile("mrs %0, CNTPCT_EL0" : "=r"(now));
+#if PPC_NET_CORE1 == 2
+    {
+        /* diagnostic: which core gets to serve, said six times every 10 s */
+        static uint32_t turns[4], said; static uint64_t since;
+        uint64_t freq; asm volatile("mrs %0, CNTFRQ_EL0" : "=r"(freq));
+        turns[this_core() & 3]++;
+        if (said < 6 && now - since > 10 * freq) {
+            if (since) { said++; kprintf("[NET] turns by core: %d %d %d %d\n", turns[0], turns[1], turns[2], turns[3]); }
+            since = now; turns[0] = turns[1] = turns[2] = turns[3] = 0;
+        }
+    }
+#endif
 #if PPC_PERF
     {
         /* How often the cable is looked at: said on the console six times, every 10 s, once the guest uses it */
@@ -455,8 +579,30 @@ void NetWiredService(void)
         uint64_t freq;
         asm volatile("mrs %0, CNTFRQ_EL0" : "=r"(freq));
         next = now + freq / 2;
+#if PPC_NET_CORE1
+        C1(11);
+#endif
 #if PPC_BOARD
         ppcDiagnosticPoll(now, freq);
+#endif
+#if PPC_IRQ_LAT
+        {
+            static uint8_t tick;
+            struct PPCIrqLat *l = &ppc_irq_lat;
+            if (!(++tick % 20)) {
+                kprintf("[IRQ] <0.1ms %d(%d) <1 %d(%d) <5 %d(%d) <20 %d(%d) <50 %d(%d) more %d(%d), (n)=waited with EE clear; worst %d us PC=%08x ee=%d\n",
+                        l->bucket[0], l->ee[0], l->bucket[1], l->ee[1], l->bucket[2], l->ee[2], l->bucket[3], l->ee[3],
+                        l->bucket[4], l->ee[4], l->bucket[5], l->ee[5], l->worst, l->worst_pc, l->worst_ee);
+                for (int i = 0; i < 6; i++) l->bucket[i] = l->ee[i] = 0;
+                l->worst = 0;
+                kprintf("[RTG] %d frames in 10 s, copy mean %d us, longest %d us\n", rtg_lat[0],
+                        rtg_lat[0] ? rtg_lat[1] / rtg_lat[0] : 0, rtg_lat[2]);
+                rtg_lat[0] = rtg_lat[1] = rtg_lat[2] = 0;
+                kprintf("[MMU] in 10 s: %d operations %d ms, of them tlbie %d in %d ms (%d ns each)\n", mmu_lat[0], mmu_lat[1] / 54000,
+                        mmu_lat[2], mmu_lat[3] / 54000, mmu_lat[2] ? (uint32_t)((uint64_t)mmu_lat[3] * 1000 / 54 / mmu_lat[2]) : 0);
+                mmu_lat[0] = mmu_lat[1] = mmu_lat[2] = mmu_lat[3] = 0;
+            }
+        }
 #endif
         net_wired_link = GenetLink();
         if (net_wired_link && (dhcp_state == 1 || dhcp_state == 2)) {
@@ -480,21 +626,46 @@ void NetWiredService(void)
             GenetSend(f, 42);
         }
     }
-    while ((n = GenetReceive(frame)) && ++rc_frames)
+#if PPC_NET_CORE1
+    C1(12);
+#endif
+    while ((n = GenetReceive(frame)) && ++rc_frames) {
+#if PPC_NET_CORE1
+        C1(13);
+#endif
         if (!dhcp_answer(frame, n) && !(enabled && request(frame, n)) && net_wired_guest
 #if PPC_BOARD
             && !ppcHostFaults()
 #endif
-        )
+        ) {
+#if PPC_NET_CORE1
+            C1(15);
+#endif
             WiFiInject(frame, n);
+        }
+#if PPC_NET_CORE1
+        C1(12);
+#endif
+    }
+#if PPC_NET_CORE1
+    C1(16);
+#endif
     __atomic_clear(&busy, __ATOMIC_RELEASE);
 #if PPC_BOARD
     if (ppcHostFaults()) {
         return;
     }
 #endif
+#if PPC_NET_CORE1
+    C1(14);
+#endif
     { void WiFiIRQPoll(void) __attribute__((weak)); if (WiFiIRQPoll) WiFiIRQPoll(); }
 }
+
+#if PPC_RC_LATE
+/* Diagnostic: the remote control without "rc", asked for when the guest starts the cable (nothing touches the controller before) */
+void RCLate(void) { if (!enabled && !dhcp_state) dhcp_state = 1; }
+#endif
 
 /* At boot: the service is on if it was given an address */
 void RCInit(void)
@@ -508,6 +679,13 @@ void RCInit(void)
         else if (digits && value < 256 && (*s == '.' || !*s)) { ip[part++] = value; value = digits = 0; if (!*s) break; }
         else break;
     }
+#if PPC_RC_LATE != 1
+    { void GenetMap(void); GenetMap(); }
+#endif
+#if PPC_NET_ALWAYS
+    /* The controller is brought up and its frames are taken (and dropped) from power-on, whatever the options say */
+    if (!GenetStart()) serving = 1;
+#endif
     if (part != 4 && !dt_find_property(dt_find_node("/emu68"), "rc"))
         return;
     if (GenetStart()) {

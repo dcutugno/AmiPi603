@@ -2407,6 +2407,18 @@ void ps_pulse_reset()
 }
 
 
+#if PPC_WATCHDOG
+/* See PPC_WATCHDOG in config.h and RCSalvage() in rc.c */
+extern struct RCWatch { uint32_t magic, stage, turns; } rc_watch;
+#if PPC_WATCHDOG == 5
+#define HK_STAGE(n) do { rc_watch.stage = (n); asm volatile("dc cvac, %0" :: "r"(&rc_watch)); } while (0)
+#else
+#define HK_STAGE(n) ((void)((PPC_WATCHDOG == 1 || PPC_WATCHDOG == 4) && (rc_watch.stage = (n))))
+#endif
+#else
+#define HK_STAGE(n) ((void)0)
+#endif
+
 void ps_housekeeper()
 {
     extern uint64_t arm_cnt;
@@ -2485,13 +2497,30 @@ void ps_housekeeper()
 
     for (;;)
     {
+#if PPC_WATCHDOG
+        {
+            static uint64_t fed;
+            uint64_t now;
+            asm volatile("mrs %0, CNTPCT_EL0" : "=r"(now));
+            if (PPC_WATCHDOG == 1 || PPC_WATCHDOG == 4) rc_watch.turns++;
+            if (now - fed > freq / 2) {            /* fed twice a second, bites after 15 s */
+                fed = now;
+                *PM_WDOG = LE32(PM_WDOG_MAGIC | 0xf0000);
+                *PM_RSTC = LE32((LE32(*PM_RSTC) & 0xffffffcf) | PM_WDOG_MAGIC | PM_RSTC_FULLRST);
+                rc_watch.magic = 0x57444f47;
+            }
+        }
+#endif
+        HK_STAGE(1);
 #if PPC_BOARD && PPC_PAULA_HDMI
         paulaHdmiService();
 #endif
+        HK_STAGE(2);
 #if PPC_BOARD && PPC_HDMI_AUDIO
         { extern void hdmiAudioService(void); hdmiAudioService(); }
 #endif
 #if PPC_BOARD && PPC_V3D
+        HK_STAGE(3);
         { extern void v3dGuestService(void); v3dGuestService(); }
 #endif
         /*
@@ -2503,7 +2532,9 @@ void ps_housekeeper()
         unsigned sample_idle=!(++idle_sample&255);
         uint64_t idle_start=sample_idle ? audioPerfNow() : 0;
 #endif
+        HK_STAGE(4);
         asm volatile("wfe");
+        HK_STAGE(5);
 #if PPC_BOARD && PPC_PAULA_HDMI
         if (sample_idle) { audioPerfIdle(audioPerfNow()-idle_start,256); }
 #endif
@@ -2591,7 +2622,9 @@ void ps_housekeeper()
             pin_prev = pin;
 
             /* Now and then: the Ethernet of the Pi, for the remote control and the network port of the guest */
+            HK_STAGE(6);
             { void NetWiredService(void); static uint8_t n; if (!(++n & 63)) NetWiredService(); }
+            HK_STAGE(7);
 
             if ((pin & (1 << PIN_KBRESET)) == 0 && ignore_reset == 0)
             {
