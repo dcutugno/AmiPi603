@@ -87,7 +87,7 @@ print('PASS RC G length/step gate and host-fault allowlist')
 # Every existing property transaction must participate, from filling FBReq to reading its answer.
 source = (CLIENT.parents[1] / 'firmware/src/raspi/support_rpi.c').read_text()
 import re
-functions = ('mbox_property', 'get_board_mac', 'get_clock_rate', 'get_max_clock_rate',
+functions = ('mbox_property', 'mbox_property_first', 'get_board_mac', 'get_clock_rate', 'get_max_clock_rate',
              'get_min_clock_rate', 'set_clock_rate', 'get_vc_memory', 'get_display_size',
              'enable_unicam_domain', 'init_display')
 for name in functions:
@@ -102,4 +102,4 @@ for name in functions:
     assert body.rindex('rpiMailboxRelease()') > body.rindex('FBReq['), name
     assert body.count('mbox_recv(8)') == 1 and body.count('rpiMailboxRelease()') == 1, name
 assert source.count('mbox_recv(8)') == len(functions)
-print('PASS all ten legacy mailbox transactions reserve shared transport and FBReq')
+print('PASS all eleven legacy mailbox transactions reserve shared transport and FBReq')

@@ -373,6 +373,8 @@ try:
         sys.exit(ask(b'D') is None)
     if cmd == 'membench':       # PPC_PERF build: ARM memory throughput; results on the console (then: log)
         sys.exit(ask(b'Y') is None)
+    if cmd == 'rtgbench':       # PPC_RTG_STAT build: memory speeds of the drawing code; results in the log
+        sys.exit(ask(b'g', tries=1, timeout=20.0) is None)
     if cmd == 'stall':          # PPC_WATCHDOG build: stop the housekeeper; the Pi restarts after 15 s
         sys.exit(ask(b'z') is None)
     if cmd == 'quit':

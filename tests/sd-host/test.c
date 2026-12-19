@@ -2334,6 +2334,38 @@ int main(void)
     CHECK("command without a disk", port(0, 1, GUEST_BASE, 0) == ST_ABSENT);
 
     puts("groups 1-8: explicit init write, in-call read replay, timeout status 5");
+#if PPC_SD_BOOT
+    /* Boot partition (FAT32 type 0x0c at sector 8, 32 sectors): reached with bit 31 of the sector */
+    {
+        enum { BOOT_START = 8, BOOT_SIZE = 32 };
+        uint8_t *e;
+        fresh(1);
+        e = card + 0x1ce; e[4] = 0x0c; put32(e + 8, BOOT_START); put32(e + 12, BOOT_SIZE);
+        init();
+        CHECK("boot partition size on 0x48", SDPort(0x48, 4, 0, 0) == BOOT_SIZE);
+        CHECK("drive unchanged", SDPort(0x10, 4, 0, 0) == PART_SIZE);
+        CHECK("boot read", port(0x80000000u | 5, 2, GUEST_BASE, 0) == ST_OK);
+        CHECK("boot read data", !memcmp(guest, &card[(BOOT_START + 5) * 512], 1024));
+        CHECK("drive read still at the 0x76 slice", port(5, 1, GUEST_BASE, 0) == ST_OK
+              && !memcmp(guest, &card[(PART_START + 5) * 512], 512));
+        memset(guest, 0x5a, 1024);
+        allowed_start = BOOT_START; allowed_size = BOOT_SIZE;
+        CHECK("boot write", port(0x80000000u | 30, 2, GUEST_BASE, 1) == ST_OK);
+        CHECK("boot write lands in the partition", card[(BOOT_START + 30) * 512] == 0x5a
+              && card[(BOOT_START + 31) * 512 + 511] == 0x5a);
+        CHECK("boot write past the end refused", port(0x80000000u | 31, 2, GUEST_BASE, 1) == ST_RANGE);
+        CHECK("boot read past the end refused", port(0x80000000u | BOOT_SIZE, 1, GUEST_BASE, 0) == ST_RANGE);
+        CHECK("published range: boot inside", published_range(0x80000000u | 30, 2));
+        CHECK("published range: boot outside", !published_range(0x80000000u | 31, 2));
+        CHECK("published range: drive", published_range(PART_SIZE - 1, 1) && !published_range(PART_SIZE, 1));
+        fresh(1);
+        init();
+        CHECK("no FAT partition: 0x48 is 0", SDPort(0x48, 4, 0, 0) == 0);
+        CHECK("no FAT partition: boot sector refused", port(0x80000000u, 1, GUEST_BASE, 0) == ST_RANGE);
+        CHECK("no FAT partition: published range refuses", !published_range(0x80000000u, 1));
+        puts("group B: FAT boot partition through bit 31 (PPC_SD_BOOT)");
+    }
+#endif
     extra_tests();
     stage3_tests();
     stage4_tests();

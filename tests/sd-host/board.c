@@ -34,6 +34,7 @@ void (*ps_write_32)(unsigned int, unsigned int) = model_write;
 void ps_send_reset(void) { resets++; }
 uint32_t RTGPort(uint32_t o, int s, int w, uint32_t v) { (void)o; (void)s; (void)w; (void)v; return 0; }
 uint32_t WiFiPort(uint32_t o, int s, int w, uint32_t v) { return RTGPort(o,s,w,v); }
+uint32_t MonitorPort(uint32_t o, int s, int w, uint32_t v) { return RTGPort(o,s,w,v); }
 int RTGFrame(void)
 {
     service_iterations++;

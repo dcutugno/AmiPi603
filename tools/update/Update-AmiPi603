@@ -41,12 +41,18 @@ If NOT EXISTS {SYSTEM}AmiPi603-backup
   If EXISTS {SYSTEM}Kickstart/KickLayout-A1200
     Copy {SYSTEM}Kickstart/KickLayout-A1200 {SYSTEM}AmiPi603-backup/ QUIET
   EndIf
+  If EXISTS {SYSTEM}Utilities/AmiPi603Update
+    Copy {SYSTEM}Utilities/AmiPi603Update {SYSTEM}AmiPi603-backup/ QUIET
+  EndIf
 EndIf
 Copy amigappc-sd.device {SYSTEM}Kickstart/ QUIET
 Copy AmigaPPCRTG.card {SYSTEM}Libs/Picasso96/ QUIET
 Copy W3D_AmigaPPC.library {SYSTEM}Libs/Warp3D/HWDrivers/ QUIET
 Copy amigappc-net.device {SYSTEM}Devs/Networks/ QUIET
 Copy wifistatus {SYSTEM}C/ QUIET
+If EXISTS AmiPi603Update
+  Copy AmiPi603Update {SYSTEM}Utilities/ QUIET
+EndIf
 If EXISTS amigappc-usb.device
   Copy amigappc-usb.device {SYSTEM}Kickstart/ QUIET
   Search >NIL: {SYSTEM}Kickstart/KickLayout-A1200 "MODULE Kickstart/amigappc-usb.device"

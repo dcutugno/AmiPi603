@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.2.6 — updater for AmigaOS, network on the Compute Module 4 (preview)
+
+- **New: AmiPi603Update.** A program for AmigaOS 4.1 that fetches the newest release from GitHub and installs the firmware, the drivers or both, without taking the card out. New cards get it in `SYS:Utilities` with an icon on the Workbench. See [INSTALL.md](INSTALL.md#updating-from-amigaos-amipi603update).
+- **Fixed: no wired network on a Compute Module 4 started from the card.** The Ethernet PHY was addressed as on the Pi 4 Model B; on a CM4 it sits at another address and was never set up, so AmigaOS got no address from DHCP. The firmware now finds the PHY.
+- **Faster 2D graphics.** Screen-to-screen copies and the picture copy to HDMI read ahead; a program probing an unknown instruction no longer holds the CPU for tens of milliseconds. GfxBench2D at 1920x1080x16 on a CM4: about 3500 points, from about 3140.
+- `amigappc-sd.device` 1.6 gives AmigaOS the card's FAT boot partition as unit 1 (for the updater). The firmware reports its release number and whether it is a PAL or NTSC build.
+- Firmware and the SD driver changed. **Coming from 0.2.5 or older, update once the old way** (`amipi603-update-boot.py` on your computer, then `Update-AmiPi603` in AmigaOS): the old firmware and SD driver do not show AmigaOS the boot partition. From 0.2.6 on AmiPi603Update does both.
+- Known: when AmiPi603Update mounts the boot partition, AmigaOS may show "Volume exceeds end of disk". Choose OK; the partition and the file system have the same size, and the written files are read back and compared before they replace the old ones.
+- Tested on an Amiga 1200 with a Compute Module 4 (PAL build, firmware update from AmigaOS verified on the card). Not yet tested: the NTSC build, a Pi 4 Model B with this release, and the driver update through the program's window.
+
 ## 0.2.5 — boots with the default options (preview)
 
 - **Fixed: AmigaOS did not boot with the options the card builder writes.** The boot stopped on the PiStorm logo, or the Workbench appeared and froze (issues #1 and #3). The Ethernet controller is now brought up at power-on, with or without `rc` in `config.txt`, and no longer while AmigaOS is already running. If a boot still stops, switch the Amiga off and on again.

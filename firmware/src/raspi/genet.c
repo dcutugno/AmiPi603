@@ -63,11 +63,14 @@ static void delay(uint64_t us)
     while (now_us() < end) asm volatile("yield");
 }
 
+/* Address of the PHY on the MDIO bus: 1 on the Pi 4 Model B, 0 on the Compute Module 4. Found by GenetStart(). */
+static uint8_t phy = 1, phy_found;
+
 static int mdio(int reg, int write, uint32_t value)
 {
     const uint64_t end = now_us() + 100000;
 
-    wr(UMAC_MDIO_CMD, (write ? 1 << 26 : 1 << 27) | (1 << 21) | (reg << 16) | (value & 0xffff));
+    wr(UMAC_MDIO_CMD, (write ? 1 << 26 : 1 << 27) | (phy << 21) | (reg << 16) | (value & 0xffff));
     wr(UMAC_MDIO_CMD, rd(UMAC_MDIO_CMD) | (1 << 29));
     while (rd(UMAC_MDIO_CMD) & (1 << 29))
         if (now_us() > end)
@@ -81,7 +84,7 @@ int GenetLink(void)
     static int shown = -1;
     int up, speed = 0;
 
-    if (!started)
+    if (!started || !phy_found)     /* an empty address reads as all ones, which would look like a link */
         return 0;
     mdio(1, 0, 0);
     up = (mdio(1, 0, 0) & 0x24) == 0x24;                /* link up, negotiation complete */
@@ -201,6 +204,16 @@ int GenetStart(void)
         boot from the SD card nobody has, and frames go out but none comes in.
     */
     wr(EXT_RGMII_OOB_CTRL, (rd(EXT_RGMII_OOB_CTRL) & ~(1u << 16)) | (1 << 6));
+    /* Which address answers with an identifier. Booted from the network the boot loader has set the PHY up and
+       the wrong address went unnoticed; booted from the card a Compute Module 4 had no network at all. */
+    phy_found = 0;
+    for (int a = 1; a >= 0 && !phy_found; a--) {
+        int id;
+        phy = a;
+        id = mdio(2, 0, 0);
+        phy_found = id > 0 && id != 0xffff;
+    }
+    kprintf(phy_found ? "[ETH] PHY at address %d\n" : "[ETH] no PHY answers at address 1 or 0\n", phy);
     mdio(0x18, 1, 0x7007);                              /* auxiliary control, shadow 7 (misc) */
     mdio(0x18, 1, 0x8007 | (mdio(0x18, 0, 0) & 0x7ff8) | 0x0100);       /* receive clock skew on */
     mdio(0x1c, 1, 0x03 << 10);                          /* shadow 3: clock control */

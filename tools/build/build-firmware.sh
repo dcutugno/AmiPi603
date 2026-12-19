@@ -5,6 +5,7 @@
 #   PAULA_CLOCK=3579545 (NTSC, default) or 3546895 (PAL): Paula clock of the Amiga the image is for
 #   AUTOSTART=ON (default) or OFF: start the Paula copy on HDMI automatically once the system is up
 #   PPC_USB=ON (default) or OFF: USB mass storage on the Pi 4 USB-A ports for AmigaOS
+#   RELEASE=0.2.6: the AmiPi603 release number shown to AmiPi603Update (empty for other builds)
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 OUT=${OUT:-"$ROOT/build/artifacts"}
@@ -20,6 +21,12 @@ FLAGS="$FLAGS -DPPC_BRIDGE=1 -DPPC_BOARD=1 -DBPPC_RAM_SIZE=0x20000000u -DPPC_FAS
 FLAGS="$FLAGS -DPPC_NET_CORE1=1"
 # The Ethernet controller is brought up and served from power-on, with or without "rc" in config.txt.
 FLAGS="$FLAGS -DPPC_NET_ALWAYS=1"
+# The card's FAT boot partition is unit 1 of amigappc-sd.device, for AmiPi603Update (AmigaOS).
+FLAGS="$FLAGS -DPPC_SD_BOOT=1"
+# RELEASE=0.2.6: the release number on the monitor port, so AmiPi603Update knows the installed firmware.
+if [ -n "${RELEASE:-}" ]; then
+  FLAGS="$FLAGS -DAMIPI603_RELEASE=$(echo "$RELEASE" | awk -F. '{ printf "0x%02x%02x%02x", $1, $2, $3 }')"
+fi
 cmake -S "$ROOT/firmware" -B "$BUILD" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DTARGET=raspi64 -DVARIANT=pistorm \
   -DCMAKE_TOOLCHAIN_FILE="$ROOT/firmware/toolchains/aarch64-linux-gnu.cmake" \

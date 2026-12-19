@@ -118,6 +118,30 @@ __attribute__((target("general-regs-only"))) void RCWatchToMemory(void)
     asm volatile("dc cvac, %0" :: "r"(&ppc_host_fault_mask));
 }
 
+/* The end of the log of the run before, kept for the monitor port of the guest (the old copy is overwritten soon) */
+static uint8_t last_log[16384];
+static uint32_t last_n;
+
+#if PPC_WATCHDOG == 6
+/* Twice a second, from the housekeeper: what was logged since the last call goes from the caches to memory, where
+   a watchdog restart leaves it for the next run */
+void RCLogFlush(void)
+{
+    static uint32_t done;
+    const uint32_t total = log_total;
+    uint32_t from = total - done > 8192 ? total - 8192 : done;
+
+    for (from &= ~63u; from < total; from += 64)
+        asm volatile("dc cvac, %0" :: "r"(&log_ring[from % LOG_SIZE]));
+    asm volatile("dc cvac, %0" :: "r"(&log_ring[(total - 1) % LOG_SIZE]));
+    asm volatile("dc cvac, %0" :: "r"(&log_total));
+    asm volatile("dc cvac, %0" :: "r"(&rc_watch));
+    asm volatile("dc cvac, %0" :: "r"(&ppc_heartbeat));
+    asm volatile("dc cvac, %0" :: "r"(&ppc_host_fault_mask));
+    done = total;
+}
+#endif
+
 void RCSalvage(intptr_t delta)
 {
 #define OLD(object) ((const typeof(object) *)(delta + (intptr_t)mmu_virt2phys((uintptr_t)&(object))))
@@ -131,12 +155,22 @@ void RCSalvage(intptr_t delta)
     const struct PPCHeartbeat *h = OLD(ppc_heartbeat);
     kprintf("[LAST] previous run: housekeeper stage %d turns %d, host faults %x, PPC last C turn PC=%08x MSR=%08x\n",
             w->stage, w->turns, *OLD(ppc_host_fault_mask), h->pc, h->msr);
+    last_n = total < sizeof(last_log) ? total : sizeof(last_log);
+    for (uint32_t i = 0; i < last_n; i++) {
+        const uint8_t c = ring[(total - last_n + i) % LOG_SIZE];
+        last_log[i] = c == '\n' || (c >= 32 && c < 127) ? c : '.';
+    }
+#if PPC_WATCHDOG == 6
+    (void)n;
+    kprintf("[LAST] the end of its log (%d of %d characters) is kept for the monitor port\n", last_n, total);
+#else
     kprintf("[LAST] end of its log (%d of %d characters):\n", n, total);
     for (uint32_t i = total - n; i != total; i++) {
         const uint8_t c = ring[i % LOG_SIZE];
         RCLogPut(c == '\n' || (c >= 32 && c < 127) ? c : '.');
     }
     kprintf("\n[LAST] end of the previous log\n");
+#endif
 #undef OLD
 }
 #endif
@@ -333,11 +367,23 @@ static int request(uint8_t *f, uint32_t n)
                 break;
             }
 #endif
+#if PPC_BOARD
+            case 'h': {                     /* samples of the guest's address: from which one (4 bytes); the answer is
+                                               the number taken so far and up to 256 samples from there */
+                extern uint32_t pc_sample_count(uint32_t from, uint8_t *out);
+                k = pc_sample_count(((uint32_t)p[1] << 24) | (p[2] << 16) | (p[3] << 8) | p[4], d);
+                break;
+            }
+#endif
+#if PPC_BOARD && PPC_RTG_STAT
+            case 'g': { void RTGBench(void); RTGBench(); break; }   /* diagnostic: memory speeds, to the log */
+#endif
             case 'T': {                     /* temperature of the Pi (1/1000 C) and its throttling flags, from the firmware.
                                                Not serialised against other firmware requests: ask by hand, not in a loop
                                                while a card starts or the screen mode changes. */
                 uint32_t mbox_property(uint32_t tag, uint32_t a, uint32_t b);
-                const uint32_t v[2] = { mbox_property(0x00030006, 0, 0), mbox_property(0x00030046, 0, 0) };
+                uint32_t mbox_property_first(uint32_t tag);
+                const uint32_t v[2] = { mbox_property(0x00030006, 0, 0), mbox_property_first(0x00030046) };
                 for (int i = 0; i < 2; i++) { d[k++] = v[i] >> 24; d[k++] = v[i] >> 16; d[k++] = v[i] >> 8; d[k++] = v[i]; }
                 break;
             }
@@ -500,12 +546,57 @@ static int dhcp_answer(const uint8_t *f, uint32_t n)
     return 1;
 }
 
+#if PPC_BOARD
+/*
+    Where the guest is, a thousand times a second: the address the PPC loop last left for its heartbeat (and bit 0 set
+    when the guest was in user mode), into a ring the remote console reads (command h). The cores that serve the
+    cable take the samples, so the PPC core pays nothing.
+*/
+static uint32_t pc_samples[4096];
+static volatile uint32_t pc_sample_n;
+
+static void pc_sample(void)
+{
+    static uint64_t next;
+    uint64_t now, freq;
+
+    asm volatile("mrs %0, CNTPCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(now), "=r"(freq));
+    if (now < next)
+        return;
+    next = now + freq / 1000;
+    pc_samples[pc_sample_n & 4095] = (__atomic_load_n(&ppc_heartbeat.pc, __ATOMIC_RELAXED) & ~3u) |
+                                     ((__atomic_load_n(&ppc_heartbeat.msr, __ATOMIC_RELAXED) >> 14) & 1);
+    pc_sample_n++;
+}
+#endif
+
+#if PPC_BOARD
+uint32_t pc_sample_count(uint32_t from, uint8_t *out)
+{
+    const uint32_t total = pc_sample_n;
+    uint32_t k = 0;
+
+    if (total - from > 4096) from = total - 4096;      /* what the ring still holds */
+    out[k++] = total >> 24; out[k++] = total >> 16; out[k++] = total >> 8; out[k++] = total;
+    out[k++] = from >> 24; out[k++] = from >> 16; out[k++] = from >> 8; out[k++] = from;
+    for (uint32_t i = 0; i < 256 && from != total; i++, from++) {
+        const uint32_t v = pc_samples[from & 4095];
+        out[k++] = v >> 24; out[k++] = v >> 16; out[k++] = v >> 8; out[k++] = v;
+    }
+    return k;
+}
+#endif
+
 /* Often, from a core with time to spare: take the frames from the cable, keep ours, pass the rest to the guest */
 void NetWiredService(void)
 {
     static uint64_t next;
     uint64_t now;
     uint32_t n;
+
+#if PPC_BOARD
+    pc_sample();
+#endif
 
     if (!enabled && !net_wired_guest && !dhcp_state && !serving)
         return;
@@ -604,6 +695,9 @@ serve:
             }
         }
 #endif
+#if PPC_WATCHDOG == 6
+        RCLogFlush();                       /* from this core too: the housekeeper may be the one that stopped */
+#endif
         net_wired_link = GenetLink();
         if (net_wired_link && (dhcp_state == 1 || dhcp_state == 2)) {
             /* no answer yet: ask again every two seconds */
@@ -700,3 +794,96 @@ void RCInit(void)
     enabled = 1;
     kprintf("[RC] remote control at %d.%d.%d.%d, UDP port %d\n", ip[0], ip[1], ip[2], ip[3], PORT);
 }
+
+#if PPC_BOARD
+/*
+    Monitor port of the guest (0x0400, 32-bit registers): what a program on the Amiga can show about the Pi and this
+    firmware. The firmware of the Pi is asked on the housekeeper core, at most twice a second and only when the guest
+    wrote to register 0x04; a read never waits.
+      00 "APMN"   04 number of the sample (write: ask for a new one)   08 temperature, 1/1000 C
+      0c throttling flags of the firmware (bit 0 under-voltage, 1 frequency capped, 2 throttled, 3 soft temperature
+         limit, 16-19 the same since power-on)   10 ARM clock set, Hz   14 ARM clock measured, Hz
+      18 core voltage, uV   1c board revision   20 seconds since power-on   24 bit 0 cable link, bit 1 the guest uses it
+      28 cores stopped by a fault (bit per core)   2c accesses on the bus of the Amiga   40..7c version text
+      30 characters logged so far by this run (the last 65536 can be read)   34 write: position in that count,
+         read: four characters from there, most significant first, and the position moves on
+      38 characters kept from the end of the log of the run before (0: none; needs the watchdog)
+      3c as 34, for the log of the run before, positions from 0
+*/
+static uint32_t mon[8];
+static volatile uint8_t mon_asked;
+
+void MonitorService(void)
+{
+    static uint64_t last;
+    uint64_t now, freq;
+    uint32_t mbox_property(uint32_t tag, uint32_t a, uint32_t b);
+    uint32_t mbox_property_first(uint32_t tag);
+
+    if (!mon_asked)
+        return;
+    asm volatile("mrs %0, CNTPCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(now), "=r"(freq));
+    if (last && now - last < freq / 2)
+        return;
+    last = now;
+    mon[2] = mbox_property(0x00030006, 0, 0);
+    mon[3] = mbox_property_first(0x00030046);
+    mon[4] = mbox_property(0x00030002, 3, 0);
+    mon[5] = mbox_property(0x00030047, 3, 0);
+    mon[6] = mbox_property(0x00030003, 1, 0);
+    if (!mon[7]) mon[7] = mbox_property_first(0x00010002);
+    mon_asked = 0;
+    __atomic_fetch_add(&mon[1], 1, __ATOMIC_RELEASE);
+}
+
+uint32_t MonitorPort(uint32_t offset, int size, int write, uint32_t value)
+{
+    extern const char _verstring_object[];
+    extern volatile uint32_t rc_bus_count __attribute__((weak));
+    const uint32_t r = (offset & 0xfc) >> 2;
+
+    if (size != 4)
+        return 0;
+    static uint32_t at[2];                          /* one reader at a time */
+    if (write) {
+        if (r == 1) mon_asked = 1;
+        if (r == 13) at[0] = value;
+        if (r == 15) at[1] = value;
+        return 0;
+    }
+    if (r == 12) return log_total;
+    if (r == 13) {
+        uint32_t word = 0;
+        for (int k = 0; k < 4; k++, at[0]++) word = (word << 8) | (at[0] < log_total ? log_ring[at[0] % LOG_SIZE] : 0);
+        return word;
+    }
+#if PPC_WATCHDOG
+    if (r == 14) return last_n;
+    if (r == 15) {
+        uint32_t word = 0;
+        for (int k = 0; k < 4; k++, at[1]++) word = (word << 8) | (at[1] < last_n ? last_log[at[1]] : 0);
+        return word;
+    }
+#endif
+    if (r == 0) return 0x41504d4e;
+    if (r < 8) return __atomic_load_n(&mon[r], __ATOMIC_ACQUIRE);
+    if (r == 8) {
+        uint64_t now, freq;
+        asm volatile("mrs %0, CNTPCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(now), "=r"(freq));
+        return freq ? now / freq : 0;
+    }
+    if (r == 9) return (net_wired_link ? 1 : 0) | (net_wired_guest ? 2 : 0);
+    if (r == 10) return ppcHostFaults();
+    if (r == 11) return &rc_bus_count ? rc_bus_count : 0;
+    if (r == 32) return PPC_PAULA_CLOCK_HZ;         /* 3546895 PAL, 3579545 NTSC: which release zip fits */
+    if (r == 33) return AMIPI603_RELEASE;           /* 0x00MMmmpp of a release build, 0 otherwise */
+    if (r >= 16 && r < 32) {
+        uint32_t i = 0, word = 0, at = (r - 16) * 4;
+        const char *text = _verstring_object;
+        while (text[i] && i < at) i++;
+        for (int k = 0; k < 4; k++) { word = (word << 8) | (uint8_t)text[i]; if (text[i]) i++; }
+        return word;
+    }
+    return 0;
+}
+#endif

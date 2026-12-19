@@ -75,7 +75,9 @@
 /* PORT_MAX: sectors per command the ARM side takes (0 on the first versions: 8). PORT_FAULT: after PORT_RETRY, the
  * address in the buffer that had no translation. */
 enum { PORT_COMMAND, PORT_LBA, PORT_COUNT, PORT_BUFFER, PORT_CAPACITY, PORT_ID, PORT_TRACE, PORT_MAX, PORT_FAULT,
-       PORT_CAPS, PORT_REQUEST_ID, PORT_STATE, PORT_DONE_ID, PORT_RESULT, PORT_IRQ, PORT_RETIRE, PORT_EPOCH, PORT_WAIT };
+       PORT_CAPS, PORT_REQUEST_ID, PORT_STATE, PORT_DONE_ID, PORT_RESULT, PORT_IRQ, PORT_RETIRE, PORT_EPOCH, PORT_WAIT,
+       PORT_BOOT /* sectors of the card's FAT boot partition, 0 on firmware without it */ };
+
 enum { ASYNC_READ = 0x101, ASYNC_WRITE, ASYNC_COLLECT };
 enum { STATE_IDLE, STATE_PREPARING, STATE_QUEUED, STATE_RUNNING, STATE_DONE, STATE_COLLECTED, STATE_CLOSED };
 enum { PORT_ACCEPTED = 8, PORT_BUSY = 9 };
@@ -102,7 +104,7 @@ struct sd_work {
 
 struct sd_base {
     struct Device device;
-    struct Unit unit;
+    struct Unit unit, boot_unit;
     struct ExecIFace *exec;
     BPTR segment;
     struct SignalSemaphore lock;
@@ -142,6 +144,10 @@ static enum sd_result media_capacity(struct sd_base *base, uint32_t *sectors)
 {
     return sd_capacity(&base->link, sectors);
 }
+static uint32_t boot_sectors(void)
+{
+    return 0;
+}
 
 static enum sd_result media_io(struct sd_base *base, uint32_t lba, uint8_t *data,
                                uint32_t count, int write, uint32_t *completed)
@@ -163,6 +169,10 @@ static enum sd_result media_capacity(struct sd_base *base, uint32_t *sectors)
     (void)base;
     *sectors = SD_PORT_READ(PORT_CAPACITY);
     return *sectors ? SD_OK : SD_ABSENT;
+}
+static uint32_t boot_sectors(void)
+{
+    return SD_PORT_READ(PORT_BOOT);
 }
 
 /* One resident buffer, used only under the sync semaphore or by the sole worker.
@@ -454,8 +464,8 @@ static struct sd_base *init(struct sd_base *base, BPTR segment, struct ExecIFace
     lib->lib_Node.ln_Name = (STRPTR)DEVICE_NAME;
     lib->lib_Flags = LIBF_CHANGED | LIBF_SUMUSED;
     lib->lib_Version = 1;
-    lib->lib_Revision = 5;
-    lib->lib_IdString = (STRPTR)DEVICE_NAME " 1.5";
+    lib->lib_Revision = 6;
+    lib->lib_IdString = (STRPTR)DEVICE_NAME " 1.6";
     base->sense_key = 0;
     base->sense_asc = 0;
     for (int i = 0; i < 4; ++i)
@@ -506,12 +516,12 @@ static void open_unit(struct DeviceManagerInterface *self, struct IORequest *io,
 #endif
 #endif
     /* mn_Length is not checked: callers commonly leave it unset. */
-    if (unit)
+    if (unit > 1 || (unit == 1 && !boot_sectors()))
         return;
     base->device.dd_Library.lib_OpenCnt++;
     base->device.dd_Library.lib_Flags &= ~LIBF_DELEXP;
     io->io_Device = &base->device;
-    io->io_Unit = &base->unit;
+    io->io_Unit = unit ? &base->boot_unit : &base->unit;
     io->io_Error = 0;
 }
 
@@ -546,6 +556,22 @@ static APTR close_unit(struct DeviceManagerInterface *self, struct IORequest *io
         (base->device.dd_Library.lib_Flags & LIBF_DELEXP))
         return expunge(self);
     return 0;
+}
+
+/* Unit 1: the FAT boot partition (the Pi's firmware files), sectors with bit 31 set on the port */
+#define BOOT_SECTOR 0x80000000u
+
+/* The size of the unit a request is for, and the first port sector of that unit */
+static enum sd_result unit_capacity(struct sd_base *base, struct IORequest *io, uint32_t *sectors)
+{
+    if (io->io_Unit != &base->boot_unit)
+        return media_capacity(base, sectors);
+    *sectors = boot_sectors();
+    return *sectors ? SD_OK : SD_ABSENT;
+}
+static uint32_t unit_first(struct sd_base *base, struct IORequest *io)
+{
+    return io->io_Unit == &base->boot_unit ? BOOT_SECTOR : 0;
 }
 
 static int exec_error(enum sd_result result)
@@ -628,7 +654,7 @@ static int scsi(struct sd_base *base, struct IOStdReq *io, int prepare)
     c->scsi_CmdActual = length;
     for (int i = 0; i < 60; ++i)
         reply[i] = 0;
-    if (media_capacity(base, &sectors) != SD_OK)
+    if (unit_capacity(base, (struct IORequest *)io, &sectors) != SD_OK)
         sectors = 0;
     if (!sectors && cmd[0] != 0x03 && cmd[0] != 0x12)
         return scsi_error(base, c, 2, 0x3a);
@@ -718,7 +744,7 @@ static int scsi(struct sd_base *base, struct IOStdReq *io, int prepare)
             return scsi_error(base, c, 5, 0x21);
         if (c->scsi_Length < count * SD_SECTOR || (count && !out))
             return scsi_error(base, c, 5, 0x24);
-        result = media_io(base, lba, out, count, cmd[0] == 0x2a, &completed);
+        result = media_io(base, unit_first(base, (struct IORequest *)io) | lba, out, count, cmd[0] == 0x2a, &completed);
         c->scsi_Actual = completed * SD_SECTOR;
         if (result == SD_ABSENT)
             return scsi_error(base, c, 2, 0x3a);
@@ -775,7 +801,7 @@ static int dispatch(struct sd_base *base, struct IOStdReq *io, int prepare)
 #endif
         return 0;
     case TD_CHANGESTATE:
-        io->io_Actual = media_capacity(base, &sectors) == SD_OK ? 0 : 1;
+        io->io_Actual = unit_capacity(base, (struct IORequest *)io, &sectors) == SD_OK ? 0 : 1;
         return 0;
     case NSCMD_DEVICEQUERY: {
         struct NSDeviceQueryResult *q = io->io_Data;
@@ -797,7 +823,7 @@ static int dispatch(struct sd_base *base, struct IOStdReq *io, int prepare)
             return IOERR_BADADDRESS;
         if (io->io_Length < sizeof(*geometry))
             return IOERR_BADLENGTH;
-        result = media_capacity(base, &sectors);
+        result = unit_capacity(base, (struct IORequest *)io, &sectors);
         if (result != SD_OK)
             return exec_error(result);
         geometry->dg_SectorSize = SD_SECTOR;
@@ -835,7 +861,7 @@ static int dispatch(struct sd_base *base, struct IOStdReq *io, int prepare)
         return IOERR_BADLENGTH;
     if (io->io_Length && !io->io_Data)
         return IOERR_BADADDRESS;
-    result = media_capacity(base, &sectors);
+    result = unit_capacity(base, (struct IORequest *)io, &sectors);
     if (result != SD_OK)
         return exec_error(result);
     if (offset / SD_SECTOR > sectors || count > sectors - offset / SD_SECTOR)
@@ -846,7 +872,7 @@ static int dispatch(struct sd_base *base, struct IOStdReq *io, int prepare)
 #endif
     if (prepare) return 0;
     uint32_t completed;
-    result = media_io(base, offset / SD_SECTOR, io->io_Data, count, write, &completed);
+    result = media_io(base, unit_first(base, (struct IORequest *)io) | (uint32_t)(offset / SD_SECTOR), io->io_Data, count, write, &completed);
     io->io_Actual = completed * SD_SECTOR;
     return exec_error(result);
 }
@@ -1100,7 +1126,7 @@ static void begin_io(struct DeviceManagerInterface *self, struct IORequest *req)
         SD_PORT_WRITE(PORT_TRACE, (uint32_t)(uintptr_t)port->mp_SigTask);
 traced:;
 #endif
-    if (req->io_Unit != &base->unit) {
+    if (req->io_Unit != &base->unit && req->io_Unit != &base->boot_unit) {
         io->io_Actual = 0;
         req->io_Error = IOERR_OPENFAIL;
     } else if (req->io_Command == TD_ADDCHANGEINT) {
@@ -1175,7 +1201,7 @@ const struct Resident resident = {
     /* RTF_COLDSTART, priority 10: as a module of the OS4 Kickstart the device
      * has to be there before diskboot looks for partitions. */
     RTF_NATIVE | RTF_AUTOINIT | RTF_COLDSTART, 1, NT_DEVICE, 10, (STRPTR)DEVICE_NAME,
-    (STRPTR)DEVICE_NAME " 1.5", (APTR)create
+    (STRPTR)DEVICE_NAME " 1.6", (APTR)create
 };
 
 int _start(void) { return 20; } /* Accidental execution from Shell. */

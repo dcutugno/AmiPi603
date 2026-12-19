@@ -346,6 +346,31 @@ uint32_t mbox_property(uint32_t tag, uint32_t a, uint32_t b)
     return answer;
 }
 
+/* One property tag whose answer is its first word (board revision, throttling flags) */
+uint32_t mbox_property_first(uint32_t tag)
+{
+    if (!mailboxBegin()) {
+        return 0;
+    }
+
+    FBReq[0] = LE32(4*8);
+    FBReq[1] = 0;
+    FBReq[2] = LE32(tag);
+    FBReq[3] = LE32(8);
+    FBReq[4] = 0;
+    FBReq[5] = 0;
+    FBReq[6] = 0;
+    FBReq[7] = 0;
+
+    arm_flush_cache((intptr_t)FBReq, 32);
+    mbox_send(8, mmu_virt2phys((intptr_t)FBReq));
+    mbox_recv(8);
+
+    uint32_t answer = LE32(FBReq[5]);
+    rpiMailboxRelease();
+    return answer;
+}
+
 /* The address the firmware has for the Ethernet of the board */
 void get_board_mac(uint8_t *mac)
 {

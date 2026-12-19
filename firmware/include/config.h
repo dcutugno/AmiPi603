@@ -146,6 +146,8 @@
 /* 2: feed the hardware watchdog only, without the stage record and the cache flushes.
    3: 2 plus the periodic push to memory from the PPC core. 4: 2 plus the housekeeper stage record.
    5: 2 plus the housekeeper stage record pushed to memory by the housekeeper itself.
+   6: 2 plus the log pushed to memory by the housekeeper twice a second, so that the run after a watchdog restart
+      can hand the end of it to the guest (monitor port). The level meant for a release.
    On hardware levels 1 and 3 hid a hang for two hours; level 2 did not. */
 #ifndef PPC_WATCHDOG
 #define PPC_WATCHDOG            0
@@ -167,6 +169,16 @@
 #ifndef PPC_NET_CORE1
 #define PPC_NET_CORE1           0
 #endif
+#ifndef AMIPI603_RELEASE
+#define AMIPI603_RELEASE        0       /* AmiPi603 release of this build as 0x00MMmmpp (0x000206 = 0.2.6), 0 for others;
+                                           on the monitor port at 0x484 for AmiPi603Update */
+#endif
+
+#ifndef PPC_SD_BOOT
+#define PPC_SD_BOOT             0       /* 1: the guest reaches the card's FAT boot partition too: sectors with bit 31 set
+                                           (port 0x48 gives its size), for an updater of the firmware files */
+#endif
+
 #ifndef PPC_NET_ALWAYS
 #define PPC_NET_ALWAYS          0       /* 1: bring the Ethernet controller up at power-on and take its frames even when neither
                                            "rc" nor the guest asked for it, so a boot runs the same way with and without "rc" */

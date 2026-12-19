@@ -2444,6 +2444,9 @@ void ps_housekeeper()
         { extern void v3dGuestService(void); v3dGuestService(); }
 #endif
 #if PPC_BOARD
+        { extern void MonitorService(void); MonitorService(); }
+#endif
+#if PPC_BOARD
         if (ppcHostFaults()) {
             NetWiredService();
             continue;
@@ -2508,6 +2511,9 @@ void ps_housekeeper()
                 *PM_WDOG = LE32(PM_WDOG_MAGIC | 0xf0000);
                 *PM_RSTC = LE32((LE32(*PM_RSTC) & 0xffffffcf) | PM_WDOG_MAGIC | PM_RSTC_FULLRST);
                 rc_watch.magic = 0x57444f47;
+#if PPC_WATCHDOG == 6
+                { void RCLogFlush(void); RCLogFlush(); }
+#endif
             }
         }
 #endif
@@ -2522,6 +2528,9 @@ void ps_housekeeper()
 #if PPC_BOARD && PPC_V3D
         HK_STAGE(3);
         { extern void v3dGuestService(void); v3dGuestService(); }
+#endif
+#if PPC_BOARD
+        { extern void MonitorService(void); MonitorService(); }
 #endif
         /*
               Wait for event. It can happen that the CPU is flooded with them for some reason, but

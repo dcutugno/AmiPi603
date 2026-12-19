@@ -34,16 +34,20 @@ Amiga 1200, PiStorm32-lite, Raspberry Pi 4, Kickstart 3.x, and your own AmigaOS 
 
 ## Installation
 
-Download the release artifacts for your Amiga (`AmiPi603-0.2.5-ntsc.zip` or `AmiPi603-0.2.5-pal.zip`: they differ only in the Paula clock used for the HDMI audio copy; the NTSC build is tested on the reference A1200, the PAL build has been booted there but not yet tested on a PAL Amiga), then follow [INSTALL.md](docs/INSTALL.md). The image builder creates an installed system on DH0, applies optional owned updates, then adds AmiPi603 drivers. It boots directly into AmigaOS 4.1; do not run the OS4 installer on the card. Optional DH1 is an empty Work volume. On Windows, install Python 3.11 or 3.12 and use the Python launcher:
+Download the release artifacts for your Amiga (`AmiPi603-0.2.6-ntsc.zip` or `AmiPi603-0.2.6-pal.zip`: they differ only in the Paula clock used for the HDMI audio copy; the NTSC build is tested on the reference A1200, the PAL build has been booted there but not yet tested on a PAL Amiga), then follow [INSTALL.md](docs/INSTALL.md). The image builder creates an installed system on DH0, applies optional owned updates, then adds AmiPi603 drivers. It boots directly into AmigaOS 4.1; do not run the OS4 installer on the card. Optional DH1 is an empty Work volume. On Windows, install Python 3.11 or 3.12 and use the Python launcher:
 
 ```powershell
 py -3.12 -m pip install -r tools/mkcard/requirements.txt
-py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts "AmiPi603-0.2.5-pal" --output "AmiPi603.img" --install-mb 2048
+py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts "AmiPi603-0.2.6-pal" --output "AmiPi603.img" --install-mb 2048
 ```
 
-`--artifacts` is the unpacked release folder that directly contains `amigappc-sd.device`, `AmiPi603.img` and the other release files (use `AmiPi603-0.2.5-ntsc` for the NTSC build). Windows "Extract All" can create a nested `AmiPi603-0.2.5-pal\AmiPi603-0.2.5-pal` folder: use the inner one. `missing release artifact: amigappc-sd.device` means this path points to the wrong folder.
+`--artifacts` is the unpacked release folder that directly contains `amigappc-sd.device`, `AmiPi603.img` and the other release files (use `AmiPi603-0.2.6-ntsc` for the NTSC build). Windows "Extract All" can create a nested `AmiPi603-0.2.6-pal\AmiPi603-0.2.6-pal` folder: use the inner one. `missing release artifact: amigappc-sd.device` means this path points to the wrong folder.
 
 Write the resulting image with Raspberry Pi Imager or balenaEtcher. Building an image file needs no administrator privileges. Writing a physical card is a separate step.
+
+## Updating
+
+An installed system updates itself from AmigaOS: start **AmiPi603Update** from its icon on the Workbench. It fetches the newest release from GitHub, checks it, and installs the firmware, the drivers or both; then switch the Amiga off and on. See [docs/INSTALL.md](docs/INSTALL.md#updating-from-amigaos-amipi603update). Systems installed before 0.2.6 update once the old way, described in the same file.
 
 ## Status
 

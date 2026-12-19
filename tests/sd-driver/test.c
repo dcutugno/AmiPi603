@@ -25,7 +25,8 @@ _Static_assert(STATE_IDLE == 0 && STATE_PREPARING == 1 && STATE_QUEUED == 2 && S
 
 static struct sd_base base;
 static struct DeviceManagerInterface manager_if;
-static uint32_t regs[18], trace_words[512];
+static uint32_t regs[19], trace_words[512];
+static uint32_t boot_capacity;                  /* PORT_BOOT */
 static uint32_t port_max, retry_at, touched;     /* PORT_MAX; one PORT_RETRY at buffer + retry_at */
 static unsigned trace_count, batches, fail_batch, replies, obtains, releases;
 static uint32_t failure, capacity, first_lba, expected_command;
@@ -82,7 +83,8 @@ static int refused(uint8_t *buffer, size_t bytes, int collecting)
 
 static uint32_t port_read(unsigned reg)
 {
-    CHECK(reg < 18);
+    CHECK(reg < 19);
+    if (reg == PORT_BOOT) return boot_capacity;
     if (reg == PORT_WAIT) {
         CHECK(base.waiting && (SD_WAIT_ALL || (expected_command == 1 && regs[PORT_COUNT] <= 8)));
         wait_reads++; reg = PORT_STATE;
@@ -584,6 +586,47 @@ static const uint16_t rw_commands[] = {
 };
 static int is_write(uint16_t command)
 { return command != CMD_READ && command != TD_READ64 && command != NSCMD_TD_READ64; }
+/* Unit 1: the FAT boot partition, port sectors with bit 31, only when the firmware reports one */
+static void test_boot_unit(void)
+{
+    struct IORequest opener = {0};
+    struct IOStdReq io;
+    struct DriveGeometry geometry;
+    uint8_t data[2 * SD_SECTOR];
+    const unsigned opened = base.device.dd_Library.lib_OpenCnt;
+    boot_capacity = 0;
+    open_unit(&manager_if, &opener, 1, 0);
+    CHECK(opener.io_Error == IOERR_OPENFAIL && base.device.dd_Library.lib_OpenCnt == opened);
+    open_unit(&manager_if, &opener, 2, 0);
+    CHECK(opener.io_Error == IOERR_OPENFAIL);
+    boot_capacity = 64;
+    open_unit(&manager_if, &opener, 1, 0);
+    CHECK(!opener.io_Error && opener.io_Unit == &base.boot_unit && base.device.dd_Library.lib_OpenCnt == opened + 1);
+    for (int write = 0; write <= 1; ++write) {
+        reset(); request(&io, write ? CMD_WRITE : CMD_READ, 0); io.io_Unit = &base.boot_unit;
+        io.io_Offset = 62 * SD_SECTOR; io.io_Length = sizeof(data); io.io_Data = data;
+        transfer(data, sizeof(data), BOOT_SECTOR | 62, write);
+        run(&io, 0);
+        CHECK(io.io_Actual == sizeof(data) && batches == 1);
+        reset(); request(&io, write ? CMD_WRITE : CMD_READ, 0); io.io_Unit = &base.boot_unit;
+        io.io_Offset = 63 * SD_SECTOR; io.io_Length = sizeof(data); io.io_Data = data;
+        run(&io, IOERR_BADLENGTH);
+        CHECK(batches == 0);
+    }
+    reset(); request(&io, TD_GETGEOMETRY, 0); io.io_Unit = &base.boot_unit;
+    io.io_Data = &geometry; io.io_Length = sizeof(geometry);
+    run(&io, 0);
+    CHECK(geometry.dg_TotalSectors == 64);
+    reset(); request(&io, TD_GETGEOMETRY, 0);
+    io.io_Data = &geometry; io.io_Length = sizeof(geometry);
+    run(&io, 0);
+    CHECK(geometry.dg_TotalSectors == capacity);
+    close_unit(&manager_if, &opener);
+    CHECK(base.device.dd_Library.lib_OpenCnt == opened);
+    boot_capacity = 0;
+    puts("PASS: unit 1 is the boot partition: opens only when reported, bit 31 on the port, own size");
+}
+
 static void test_rw(void)
 {
     struct IOStdReq io;
@@ -1237,11 +1280,11 @@ int main(int argc, char **argv)
     port_max=256; /* maximum-sized resident allocation; cases vary the port limit afterwards */
     CHECK(init(&base, 0, &exec_if) == &base);
     manager_if.Data.LibBase = &base.device.dd_Library;
-    CHECK(base.device.dd_Library.lib_Version == 1 && base.device.dd_Library.lib_Revision == 5);
-    CHECK(strstr(base.device.dd_Library.lib_IdString, " 1.5") != NULL);
-    CHECK(strstr(resident.rt_IdString, " 1.5") != NULL);
+    CHECK(base.device.dd_Library.lib_Version == 1 && base.device.dd_Library.lib_Revision == 6);
+    CHECK(strstr(base.device.dd_Library.lib_IdString, " 1.6") != NULL);
+    CHECK(strstr(resident.rt_IdString, " 1.6") != NULL);
     CHECK(base.async == (suite_async && !SD_FORCE_SYNC));
-    test_completion(); test_rw(); test_query();
+    test_completion(); test_rw(); test_query(); test_boot_unit();
     test_mode_sense();
     test_port_max(); test_bounce();
     test_short_cdb(); test_scsi_buffers(); test_scsi_commands();

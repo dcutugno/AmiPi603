@@ -52,6 +52,9 @@
 #include "support.h"
 #include "support_rpi.h"
 #include "rtg3d.h"
+#if PPC_RTG_STAT
+#include "tlsf.h"
+#endif
 #if PPC_V3D
 #include "rtg3d_v3d.h"
 #endif
@@ -78,6 +81,36 @@ static uint8_t *piece(uint32_t at, uint32_t *n)
 {
     if (*n > 4096 - (at & 4095)) *n = 4096 - (at & 4095);
     return pages[at >> 12] ? pages[at >> 12] + (at & 4095) : NULL;
+}
+
+/*
+ * Copies for areas which may overlap by any distance: 32 bytes are read before they are written, so going up
+ * is right for a destination below the source and going down for one above it. (memmove of support.c goes
+ * byte by byte when the two are less than 16 bytes apart, which is what scrolling by a pixel is.)
+ */
+#ifndef PREFETCH
+#define PREFETCH 384    /* bytes ahead of the read; measured on a Pi 4, see research/STATUS.md 2026-12-19 */
+#endif
+static void copy_up(uint8_t *d, const uint8_t *s, uint32_t n)
+{
+    for (; n >= 32; d += 32, s += 32, n -= 32) {
+        uint64_t a, b, c, e;
+        __builtin_prefetch(s + PREFETCH);
+        __builtin_memcpy(&a, s, 8); __builtin_memcpy(&b, s + 8, 8); __builtin_memcpy(&c, s + 16, 8); __builtin_memcpy(&e, s + 24, 8);
+        __builtin_memcpy(d, &a, 8); __builtin_memcpy(d + 8, &b, 8); __builtin_memcpy(d + 16, &c, 8); __builtin_memcpy(d + 24, &e, 8);
+    }
+    for (; n; n--) { *(volatile uint8_t *)d = *s; d++; s++; }
+}
+static void copy_down(uint8_t *d, const uint8_t *s, uint32_t n)
+{
+    for (d += n, s += n; n >= 32; n -= 32) {
+        uint64_t a, b, c, e;
+        d -= 32; s -= 32;
+        __builtin_prefetch(s - PREFETCH);
+        __builtin_memcpy(&a, s, 8); __builtin_memcpy(&b, s + 8, 8); __builtin_memcpy(&c, s + 16, 8); __builtin_memcpy(&e, s + 24, 8);
+        __builtin_memcpy(d, &a, 8); __builtin_memcpy(d + 8, &b, 8); __builtin_memcpy(d + 16, &c, 8); __builtin_memcpy(d + 24, &e, 8);
+    }
+    for (; n; n--) { d--; s--; *(volatile uint8_t *)d = *s; }
 }
 
 static int drawing(uint32_t op)
@@ -132,8 +165,11 @@ static int drawing(uint32_t op)
             }
 
             if (to && (from || !copy)) {
+                if (copy && left == bytes)
+                    for (int k = 0; k < PREFETCH; k += 64)
+                        __builtin_prefetch(back ? from + n - 1 - draw[DRAW_SRC_PITCH] - k : from + draw[DRAW_SRC_PITCH] + k);
                 if (copy)
-                    memmove(to, from, n);
+                    (back ? copy_down : copy_up)(to, from, n);
                 else if (op == 2)
                     for (uint32_t k = 0; k < n; k += 2) *(uint16_t *)(to + k) = draw[DRAW_VALUE];
                 else if (op == 3)
@@ -184,7 +220,27 @@ uint32_t RTGPort(uint32_t offset, int size, int write, uint32_t value)
         case 0x3c:
             if (write) {
                 static uint32_t count;
+#if PPC_RTG_STAT
+                /* diagnostic: time spent here per kind of operation, a line a second while there is drawing */
+                static uint64_t n[4], bytes[4], ticks[4], last;
+                uint64_t t0, t1, hz;
+                const int kind = value == 1 ? (draw[DRAW_DST] > draw[DRAW_SRC] ? 1 : 0) : value == 4 ? 3 : 2;
+                asm volatile("mrs %0, CNTPCT_EL0" : "=r"(t0));
                 draw_ok = drawing(value);
+                asm volatile("mrs %0, CNTPCT_EL0" : "=r"(t1));
+                asm volatile("mrs %0, CNTFRQ_EL0" : "=r"(hz));
+                n[kind]++; bytes[kind] += (uint64_t)draw[DRAW_BYTES] * draw[DRAW_ROWS]; ticks[kind] += t1 - t0;
+                if (t1 - last > hz) {
+                    for (int k = 0; k < 4; k++) if (n[k]) {
+                        kprintf("[RTG] stat %d: %d ops %d KB %d us (%d x %d)\n", k, (uint32_t)n[k], (uint32_t)(bytes[k] >> 10),
+                                (uint32_t)(ticks[k] * 1000000 / hz), draw[DRAW_BYTES], draw[DRAW_ROWS]);
+                        n[k] = bytes[k] = ticks[k] = 0;
+                    }
+                    last = t1;
+                }
+#else
+                draw_ok = drawing(value);
+#endif
                 /* a sign of life in the log: at 1, 2, 4, ... operations */
                 if (draw_ok && !(count & (count + 1)))
                     kprintf("[RTG] drawing: operation %d (%d: %d bytes x %d rows)\n", count + 1, value, draw[DRAW_BYTES], draw[DRAW_ROWS]);
@@ -325,7 +381,7 @@ int RTGFrame(void)
 
                 if (n > left) n = left;
                 if (page)
-                    __builtin_memcpy(dst, page + (src & 4095), n);
+                    copy_up(dst, page + (src & 4095), n);
                 src += n; dst += n; left -= n;
             }
         }
@@ -340,8 +396,57 @@ int RTGFrame(void)
         rtg_lat[0]++; rtg_lat[1] += s; if (s > rtg_lat[2]) rtg_lat[2] = s;
     }
 #endif
+#ifdef PPC_RTG_FRAME_US
+    next = start + PPC_RTG_FRAME_US;   /* diagnostic: another frame period */
+#else
     next = start + (s > 8333 ? 2 * s : 16667);
+#endif
     return 1;
 }
+
+#if PPC_RTG_STAT
+/* Diagnostic: how fast this core moves memory which does not fit the caches, in the ways drawing() does */
+void RTGBench(void)
+{
+    enum { N = 4 << 20, REPS = 8 };
+    static uint8_t *m;
+    uint64_t t0, t1, hz, sum = 0;
+    if (!m) m = tlsf_malloc_aligned(tlsf, 2 * N + 8192, 4096);
+    if (!m) return;
+    asm volatile("mrs %0, CNTFRQ_EL0" : "=r"(hz));
+#define TIMED(name, body) do { asm volatile("mrs %0, CNTPCT_EL0" : "=r"(t0)); for (int r = 0; r < REPS; r++) { body; } \
+        asm volatile("mrs %0, CNTPCT_EL0" : "=r"(t1)); \
+        kprintf("[RTG] bench %s: %d MB/s\n", name, (uint32_t)((uint64_t)REPS * N * hz / (t1 - t0) >> 20)); } while (0)
+    static const int32_t deltas[] = { -4, -64, -3840, -61440, -(2 << 20), -(N + 4096) };
+    for (int v = 0; v < 4; v++)
+        for (unsigned i = 0; i < sizeof deltas / sizeof deltas[0]; i++) {
+            uint8_t *s = m + N + 4096, *d = s + deltas[i];
+            asm volatile("mrs %0, CNTPCT_EL0" : "=r"(t0));
+            for (int r = 0; r < REPS; r++)
+                switch (v) {
+                    case 0: copy_up(d, s, N); break;
+                    case 1: for (uint32_t k = 0; k < N; k += 32) {      /* no prefetch */
+                                uint64_t a, b, c, e;
+                                __builtin_memcpy(&a, s + k, 8); __builtin_memcpy(&b, s + k + 8, 8); __builtin_memcpy(&c, s + k + 16, 8); __builtin_memcpy(&e, s + k + 24, 8);
+                                __builtin_memcpy(d + k, &a, 8); __builtin_memcpy(d + k + 8, &b, 8); __builtin_memcpy(d + k + 16, &c, 8); __builtin_memcpy(d + k + 24, &e, 8);
+                            } break;
+                    case 2: for (uint32_t k = 0; k < N; k += 64) {      /* 64 bytes in vector registers, prefetch 1024 */
+                                typedef uint8_t v16 __attribute__((vector_size(16), aligned(1), may_alias));
+                                __builtin_prefetch(s + k + 1024);
+                                v16 a = *(v16 *)(s + k), b = *(v16 *)(s + k + 16), c = *(v16 *)(s + k + 32), e = *(v16 *)(s + k + 48);
+                                *(v16 *)(d + k) = a; *(v16 *)(d + k + 16) = b; *(v16 *)(d + k + 32) = c; *(v16 *)(d + k + 48) = e;
+                            } break;
+                    case 3: for (uint32_t k = 0; k < N; k += 4096) {    /* through a buffer on the stack, a page at a time */
+                                uint8_t tmp[4096];
+                                copy_up(tmp, s + k, 4096); copy_up(d + k, tmp, 4096);
+                            } break;
+                }
+            asm volatile("mrs %0, CNTPCT_EL0" : "=r"(t1));
+            kprintf("[RTG] bench variant %d delta %d: %d MB/s\n", v, deltas[i], (uint32_t)((uint64_t)REPS * N * hz / (t1 - t0) >> 20));
+        }
+    (void)sum;
+    kprintf("[RTG] bench done %d\n", (uint32_t)sum);
+}
+#endif
 
 #endif /* PPC_BOARD */

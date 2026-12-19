@@ -1571,9 +1571,13 @@ static inline int EmitINSN(PPCTranslatorContext *tc)
 done:
     if (count < 1) {
 #if PPC_BRIDGE
-        /* Test bench: an instruction the translator does not know is most likely a gap in the fork, show it */
-        kprintf("[PPC] Illegal instruction %08x at %08x\n", opcode, (uint32_t)(uintptr_t)tc->getPC());
-        PPCMMUDescribe(GET_HOST_CTX(), (uint32_t)(uintptr_t)tc->getPC());
+        /* An instruction the translator does not know may be a gap in the fork, or a program asking whether the
+           CPU has a feature (GfxBench2D does before its first copy). Printing it with the state of the MMU holds
+           the PPC for tens of ms on the serial port, so only with debugging on. The exception is the same. */
+        if (globalDebug() > 0) {
+            kprintf("[PPC] Illegal instruction %08x at %08x\n", opcode, (uint32_t)(uintptr_t)tc->getPC());
+            PPCMMUDescribe(GET_HOST_CTX(), (uint32_t)(uintptr_t)tc->getPC());
+        }
 #endif
         /* Illegal instruction: program exception, SRR0 points at the instruction */
         tc->flushPC();

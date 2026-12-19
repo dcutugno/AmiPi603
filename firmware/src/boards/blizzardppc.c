@@ -579,6 +579,7 @@ static uint32_t board_access(uint32_t addr, int size, int write, uint32_t value,
         /* 0000 SD, 0100 RTG, 0200 Wi-Fi; 0300 was an unused SD alias. */
         if ((offset & 0xff00) == 0x0300) return USBPort(offset,size,write,value);
 #endif
+        if ((offset & 0xff00) == 0x0400) { uint32_t MonitorPort(uint32_t, int, int, uint32_t); return MonitorPort(offset, size, write, value); }
         return (offset & 0xff00) == 0x0100 ? RTGPort(offset, size, write, value) :
                (offset & 0xff00) == 0x0200 ? WiFiPort(offset, size, write, value) : SDPort(offset, size, write, value);
     }

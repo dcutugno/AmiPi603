@@ -139,6 +139,20 @@ def install(system, artifacts, disc):
     for name, destination in DRIVERS.items():
         parent, name_on_disk = destination.rsplit('/', 1)
         shutil.copyfile(artifacts / name, directory(system, parent) / name_on_disk)
+    if (artifacts / 'AmiPi603Update').is_file():  # the updater, in release artifact sets from 0.2.6 on
+        utilities = directory(system, 'Utilities')
+        shutil.copyfile(artifacts / 'AmiPi603Update', utilities / 'AmiPi603Update')
+        # Its icon is the user's own AmiUpdate tool icon, placed by Workbench; the program is left out on the desktop.
+        icon = bytearray(find(system, 'System/AmiUpdate/AmiUpdate.info').read_bytes())
+        if len(icon) < 78 or icon[:2] != b'\xe3\x10':
+            raise ValueError('unsupported AmiUpdate icon')
+        struct.pack_into('>II', icon, 58, 0x80000000, 0x80000000)  # NO_ICON_POSITION
+        (utilities / 'AmiPi603Update.info').write_bytes(bytes(icon))
+        backdrop = system / '.backdrop'
+        lines = backdrop.read_text(encoding='latin-1').splitlines() if backdrop.is_file() else []
+        if ':Utilities/AmiPi603Update' not in lines:
+            lines.append(':Utilities/AmiPi603Update')
+        backdrop.write_text('\n'.join(lines) + '\n', encoding='latin-1', newline='\n')
     monitors = find(system, 'Devs/Monitors')
     shutil.copyfile(find(disc, 'Installation-Files/RTG'), monitors / 'AmigaPPCRTG')
     (monitors / 'AmigaPPCRTG.info').write_bytes(monitor_icon(find(disc, 'Installation-Files/RTG.info').read_bytes()))

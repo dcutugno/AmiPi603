@@ -27,6 +27,11 @@ for relative in ('src/wifi/control.c', 'src/wifi/wifi.c', 'src/wifi/status.h', '
 rc = (root / 'firmware/src/raspi/rc.c').read_text()
 init = rc[rc.index('void RCInit(void)'):]
 assert init.index('GenetMap();') < init.index('if (!GenetStart()) serving = 1;') < init.index('"rc")')
+# The PHY address is found, not assumed: 1 on the Pi 4 Model B, 0 on the Compute Module 4 (no network from the card otherwise).
+genet = (root/'firmware/src/raspi/genet.c').read_text() if (root/'firmware/src/raspi/genet.c').exists() else (root/'firmware/src/raspi/genet.c').read_text()
+assert '(phy << 21)' in genet and '(1 << 21)' not in genet
+assert genet.index('id = mdio(2, 0, 0);') < genet.index('mdio(0x18, 1, 0x7007);')
+assert 'if (!started || !phy_found)' in genet
 assert 'if (!enabled && !net_wired_guest && !dhcp_state && !serving)' in rc
 assert '-DPPC_NET_ALWAYS=1' in (root / 'tools/build/build-firmware.sh').read_text()
 print('PASS: source contracts (sleep, RX level, masks, status size, MPL); no runtime validation')
