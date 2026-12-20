@@ -7,6 +7,7 @@ for suite in rtg3d v3d hdmi-audio paula-hdmi sd-driver sd-host wifi lru; do
     sh "$ROOT/tests/$suite/run.sh"
 done
 sh "$ROOT/tests/rtg/draw.sh"
+sh "$ROOT/tests/rtg/softcomp-test.sh"
 B=$(mktemp -d "${TMPDIR:-/tmp}/amipi603-fprf.XXXXXX")
 trap 'rm -rf "$B"' EXIT HUP INT TERM
 ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -I"$ROOT/firmware/include" "$ROOT/tests/t28fprf/classify_test.cpp" -o "$B/classify"

@@ -53,6 +53,27 @@ Copy wifistatus {SYSTEM}C/ QUIET
 If EXISTS AmiPi603Update
   Copy AmiPi603Update {SYSTEM}Utilities/ QUIET
 EndIf
+If EXISTS PiMon
+  Copy PiMon {SYSTEM}Utilities/ QUIET
+  Copy PiMon {SYSTEM}C/ QUIET
+EndIf
+; SoftComposite (from 0.2.7): compositing for SDL2 windows, started from S:User-Startup; S:SoftComposite.off switches it off.
+; In Echo ** is one *: the line in User-Startup reads *>NIL:
+If EXISTS SoftComposite
+  Copy SoftComposite {SYSTEM}Libs/Picasso96/ QUIET
+  Search >NIL: {SYSTEM}S/User-Startup ";BEGIN AmiPi603 SoftComposite"
+  If WARN
+    Echo "" >>{SYSTEM}S/User-Startup
+    Echo ";BEGIN AmiPi603 SoftComposite" >>{SYSTEM}S/User-Startup
+    Echo "If EXISTS LIBS:Picasso96/SoftComposite" >>{SYSTEM}S/User-Startup
+    Echo "  If NOT EXISTS S:SoftComposite.off" >>{SYSTEM}S/User-Startup
+    Echo "    Run >NIL: <NIL: **>NIL: LIBS:Picasso96/SoftComposite" >>{SYSTEM}S/User-Startup
+    Echo "  EndIf" >>{SYSTEM}S/User-Startup
+    Echo "EndIf" >>{SYSTEM}S/User-Startup
+    Echo ";END AmiPi603 SoftComposite" >>{SYSTEM}S/User-Startup
+    Echo "Added SoftComposite to S/User-Startup."
+  EndIf
+EndIf
 If EXISTS amigappc-usb.device
   Copy amigappc-usb.device {SYSTEM}Kickstart/ QUIET
   Search >NIL: {SYSTEM}Kickstart/KickLayout-A1200 "MODULE Kickstart/amigappc-usb.device"

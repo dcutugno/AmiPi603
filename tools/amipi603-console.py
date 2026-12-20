@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Remote console for AmiPi603 (UDP port 6868).
 Usage: amipi603-console.py HOST COMMAND [ARGS]
-ping; log [-f]; state [COUNT]; bus [COUNT]; pc [COUNT]; board [COUNT]; ppc;
+ping; log [-f]; stall; stall1; shot FILE.png [STEP] [be]; state [COUNT]; bus [COUNT]; pc [COUNT]; board [COUNT]; ppc;
 mem HEX_ADDRESS [LENGTH] [FILE]; vmem HEX_ADDRESS [LENGTH] [FILE];
 mouse DX DY [BUTTON]; watch HEX_ADDRESS; acc; temp; eth;
 v3d [STEP] (9=status, 10=direct off, 11=direct on);
@@ -311,6 +311,40 @@ try:
         # PPC guest memory write watch: watch HEX_ADDRESS (0 disables); reports appear as [WATCH]
         if ask(b'W' + struct.pack('>I', int(sys.argv[3], 16))) is None: sys.exit('no response')
         sys.exit(0)
+    if cmd == 'shot':
+        # Screenshot from the guest's video memory, without the guest: shot FILE.png [STEP] [be]
+        # STEP: every STEP-th pixel and row (1 = full size, 0 or none = about 640 pixels wide). 16-bit screens are taken as RGB565 little endian
+        # (the Workbench format, RGB16PC) unless "be" is given; 32-bit as B8G8R8A8.
+        import zlib
+        out = sys.argv[3]; step = int(sys.argv[4]) if len(sys.argv) > 4 else 0; be = 'be' in sys.argv[5:]
+        r = ask(b'X' + struct.pack('>HHHB', 0, 0, 0, 1))
+        if r is None: sys.exit('no response')
+        w, h, depth = struct.unpack('>HHB', r[:5])
+        if depth not in (16, 32): sys.exit(f'nothing on the screen ({w}x{h}, {depth} bits)')
+        if step == 0: step = max(1, w // 640)          # 0: about 640 pixels wide
+        # the console sends at most 1024 bytes: 3 (head) + 5 (screen) + pixels
+        bpp = depth // 8; per = 1016 // bpp; cols = (w + step - 1) // step; rows = []
+        for y in range(0, h, step):
+            line = b''
+            while len(line) < cols * bpp:
+                x = (len(line) // bpp) * step
+                r = ask(b'X' + struct.pack('>HHHB', y, x, min(per, cols - len(line) // bpp), step))
+                if not r or len(r) <= 5: sys.exit(f'no pixels at row {y}')
+                line += r[5:]
+            px = bytearray()
+            for i in range(0, len(line), bpp):
+                if bpp == 2:
+                    v = (line[i] << 8 | line[i + 1]) if be else (line[i] | line[i + 1] << 8)
+                    px += bytes(((v >> 8) & 0xf8, (v >> 3) & 0xfc, (v << 3) & 0xf8))
+                else:
+                    px += bytes((line[i + 2], line[i + 1], line[i]))
+            rows.append(b'\0' + bytes(px))
+        def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+        png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', cols, len(rows), 8, 2, 0, 0, 0))
+        png += chunk(b'IDAT', zlib.compress(b''.join(rows), 6)) + chunk(b'IEND', b'')
+        open(out, 'wb').write(png)
+        print(f'{out}: {cols}x{len(rows)} of {w}x{h}, {depth} bits')
+        sys.exit(0)
     if cmd == 'mem':
         # Amiga memory: mem HEX_ADDRESS [LENGTH] [FILE], hex dump or file output.
         at = int(sys.argv[3], 16); total = int(sys.argv[4], 0) if len(sys.argv) > 4 else 64; out = b''
@@ -377,6 +411,8 @@ try:
         sys.exit(ask(b'g', tries=1, timeout=20.0) is None)
     if cmd == 'stall':          # PPC_WATCHDOG build: stop the housekeeper; the Pi restarts after 15 s
         sys.exit(ask(b'z') is None)
+    if cmd == 'stall1':         # PPC_WATCHDOG 6/7 with PPC_NET_CORE1: stop core 1 holding the cable; restart after about 35 s
+        sys.exit(ask(b'Z') is None)
     if cmd == 'quit':
         sys.exit(ask(b'Q') is None)
     if cmd == 'log':

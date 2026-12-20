@@ -272,6 +272,19 @@ set_source_files_properties(src/LRUCache.cpp PROPERTIES COMPILE_FLAGS
      -ffixed-x19 -ffixed-x20 -ffixed-x21 -ffixed-x22 -ffixed-x23 -ffixed-x24 -ffixed-x25 -ffixed-x26 \
      -ffixed-x27 -ffixed-x28 -ffixed-x29" ${CONTEXT_RESERVE_FLAGS})
 
+# Guest r0-r4 are live in x13-x17 across dispatch, including traceVector.
+# Bridge predicates and LRU lookup also run without saveContext. Only
+# explicit assembly may touch v8-v31. The JIT releases v0-v7 on exit.
+option(PPC_RESERVE_LIVE "Reserve live PPC registers in dispatcher and helpers" ON)
+if ("${TARGET}" STREQUAL "bcm2712" OR PPC_RESERVE_LIVE)
+    set(PPC_LIVE_REGS "${M68K_FIXED_REGS}")
+    foreach(reg RANGE 8 31)
+        string(APPEND PPC_LIVE_REGS " -ffixed-v${reg}")
+    endforeach()
+    set_source_files_properties(src/PPC_ExecutionLoop.cpp src/LRUCache.cpp src/PPC_Bridge.cpp
+        PROPERTIES COMPILE_FLAGS "${PPC_LIVE_REGS}")
+endif()
+
 # Exception entry may be called from translated code directly so it breaks the C ABI for aarch64. 
 # All m68k registers are fixed (x13-x29)
 # The temporary arm code and PC are fixed too (x12, x18)

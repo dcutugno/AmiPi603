@@ -24,6 +24,14 @@ AMIGA_START = 128 * 2048
 BOOT_SECTORS = 126 * 2048
 BOOT_FILES = tuple(firmware_fetch.PINS['boot'])
 USB_DRIVER = 'amigappc-usb.device'  # optional in older release artifact sets
+# S/User-Startup: SoftComposite starts in the background; *>NIL: keeps the startup console from staying open
+SOFTCOMPOSITE_BLOCK = (';BEGIN AmiPi603 SoftComposite\n'
+                       'If EXISTS LIBS:Picasso96/SoftComposite\n'
+                       '  If NOT EXISTS S:SoftComposite.off\n'
+                       '    Run >NIL: <NIL: *>NIL: LIBS:Picasso96/SoftComposite\n'
+                       '  EndIf\n'
+                       'EndIf\n'
+                       ';END AmiPi603 SoftComposite\n')
 DRIVERS = {
     'amigappc-sd.device': 'Kickstart/amigappc-sd.device',
     'AmigaPPCRTG.card': 'Libs/Picasso96/AmigaPPCRTG.card',
@@ -139,20 +147,30 @@ def install(system, artifacts, disc):
     for name, destination in DRIVERS.items():
         parent, name_on_disk = destination.rsplit('/', 1)
         shutil.copyfile(artifacts / name, directory(system, parent) / name_on_disk)
-    if (artifacts / 'AmiPi603Update').is_file():  # the updater, in release artifact sets from 0.2.6 on
+    # The updater and the monitor, in release artifact sets from 0.2.6/0.2.7 on: in Utilities, each with the user's
+    # own icon of a system tool placed by Workbench, and left out on the desktop.
+    for tool, icon_of in (('AmiPi603Update', 'System/AmiUpdate/AmiUpdate.info'), ('PiMon', 'Utilities/ShowConfig.info')):
+        if not (artifacts / tool).is_file():
+            continue
         utilities = directory(system, 'Utilities')
-        shutil.copyfile(artifacts / 'AmiPi603Update', utilities / 'AmiPi603Update')
-        # Its icon is the user's own AmiUpdate tool icon, placed by Workbench; the program is left out on the desktop.
-        icon = bytearray(find(system, 'System/AmiUpdate/AmiUpdate.info').read_bytes())
+        shutil.copyfile(artifacts / tool, utilities / tool)
+        icon = bytearray(find(system, icon_of).read_bytes())
         if len(icon) < 78 or icon[:2] != b'\xe3\x10':
-            raise ValueError('unsupported AmiUpdate icon')
+            raise ValueError('unsupported icon ' + icon_of)
         struct.pack_into('>II', icon, 58, 0x80000000, 0x80000000)  # NO_ICON_POSITION
-        (utilities / 'AmiPi603Update.info').write_bytes(bytes(icon))
+        (utilities / (tool + '.info')).write_bytes(bytes(icon))
         backdrop = system / '.backdrop'
         lines = backdrop.read_text(encoding='latin-1').splitlines() if backdrop.is_file() else []
-        if ':Utilities/AmiPi603Update' not in lines:
-            lines.append(':Utilities/AmiPi603Update')
+        if ':Utilities/' + tool not in lines:
+            lines.append(':Utilities/' + tool)
         backdrop.write_text('\n'.join(lines) + '\n', encoding='latin-1', newline='\n')
+    # SoftComposite, in release artifact sets from 0.2.7 on: compositing for SDL2 windows, started from S/User-Startup
+    if (artifacts / 'SoftComposite').is_file():
+        shutil.copyfile(artifacts / 'SoftComposite', directory(system, 'Libs/Picasso96') / 'SoftComposite')
+        user = find(system, 'S/User-Startup')
+        text = user.read_text(encoding='latin-1')
+        if SOFTCOMPOSITE_BLOCK.splitlines()[0] not in text:
+            user.write_text(text.rstrip('\n') + '\n\n' + SOFTCOMPOSITE_BLOCK, encoding='latin-1', newline='\n')
     monitors = find(system, 'Devs/Monitors')
     shutil.copyfile(find(disc, 'Installation-Files/RTG'), monitors / 'AmigaPPCRTG')
     (monitors / 'AmigaPPCRTG.info').write_bytes(monitor_icon(find(disc, 'Installation-Files/RTG.info').read_bytes()))

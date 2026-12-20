@@ -6,6 +6,7 @@
 #include <utility/tagitem.h>
 #include <exec/memory.h>
 #include <interfaces/exec.h>
+#include <interfaces/graphics.h>
 #include <stdint.h>
 #include "card-base.h"
 
@@ -23,6 +24,8 @@ enum { PORT_ID, PORT_PAGE_INDEX, PORT_PAGE, PORT_SIZE, PORT_DEPTH, PORT_PITCH,
        PORT_OFFSET, PORT_ENABLE,
        /* drawing by the ARM side, offsets into the video memory */
        PORT_SRC, PORT_DST, PORT_SRC_PITCH, PORT_DST_PITCH, PORT_BYTES, PORT_ROWS, PORT_VALUE, PORT_DRAW };
+/* 8-bit screens: palette index and colour (0x00RRGGBB, the index steps on); the firmware that shows them says CLUT */
+enum { PORT_PALETTE_INDEX = 0x80 / 4, PORT_PALETTE_COLOUR = 0x84 / 4, PORT_CLUT_ID = 0x88 / 4, CLUT_ID = 0x434c5554 };
 enum { DRAW_COPY = 1, DRAW_FILL16, DRAW_FILL32, DRAW_INVERT };
 /* Below this many bytes the trip to the ARM side costs more than the loop of Picasso96 */
 enum { DRAW_MIN = 1024 };
@@ -36,9 +39,10 @@ static struct {
     BOOL selected, enabled, mode_ok, pan_ok;
 } port;
 
+static BOOL clut_ok;    /* the firmware converts 8-bit screens through the palette (older firmware and Pi 5: no) */
 static uint32_t bytes_per_pixel(RGBFTYPE fmt)
 {
-    return fmt == RGBFB_R5G6B5PC ? 2 : fmt == RGBFB_B8G8R8A8 ? 4 : 0;
+    return fmt == RGBFB_R5G6B5PC ? 2 : fmt == RGBFB_B8G8R8A8 ? 4 : fmt == RGBFB_CLUT && clut_ok ? 1 : 0;
 }
 static void update(void)
 {
@@ -211,7 +215,7 @@ static void fill_rect(struct BoardInfo *b, struct RenderInfo *r, WORD x, WORD y,
 {
     int32_t at = place(r, x, y, w, h, fmt);
     uint32_t size = bytes_per_pixel(fmt);
-    if (at >= 0) draw_any(size == 2 ? DRAW_FILL16 : DRAW_FILL32, 0, at, 0, r->BytesPerRow, w * size, h, pen);
+    if (at >= 0 && size > 1) draw_any(size == 2 ? DRAW_FILL16 : DRAW_FILL32, 0, at, 0, r->BytesPerRow, w * size, h, pen);
     else { stat(1, r, 0, fmt); soft.fill(b, r, x, y, w, h, pen, mask, fmt); }
 }
 static void invert_rect(struct BoardInfo *b, struct RenderInfo *r, WORD x, WORD y, WORD w, WORD h, UBYTE mask, RGBFTYPE fmt)
@@ -261,8 +265,33 @@ static ULONG clock_hz(struct BoardInfo *b, struct ModeInfo *m, ULONG index, RGBF
 static void noop(struct BoardInfo *b) { (void)b; }
 static void mask(struct BoardInfo *b, UBYTE value) { (void)b; (void)value; }
 static void mem_mode(struct BoardInfo *b, RGBFTYPE value) { (void)b; (void)value; }
-static void colors(struct BoardInfo *b, UWORD first, UWORD count) { (void)b; (void)first; (void)count; }
-static void vsync_stub(struct BoardInfo *b, BOOL end) { (void)b; (void)end; }
+/* The palette of 8-bit screens, entries first .. first + count - 1, to the firmware */
+static void colors(struct BoardInfo *b, UWORD first, UWORD count)
+{
+    if (!clut_ok || first > 255) return;
+    if (count > 256 - first) count = 256 - first;
+    sys->Disable(sys);                  /* index and colours are one transaction */
+    PORT[PORT_PALETTE_INDEX] = first;
+    for (UWORD i = first; i < first + count; i++)
+        PORT[PORT_PALETTE_COLOUR] = (uint32_t)b->CLUT[i].Red << 16 | (uint32_t)b->CLUT[i].Green << 8 | b->CLUT[i].Blue;
+    sys->Enable(sys);
+}
+/*
+ * The card has no vertical blank interrupt and the firmware copies the picture to HDMI on its own schedule, so
+ * waiting for "the" vertical sync is waiting for the next vertical blank of the Amiga (WaitTOF, about 60 a second):
+ * programs that pace themselves with WaitBOVP get a frame rate instead of none, and the task sleeps meanwhile.
+ */
+static struct GraphicsIFace *vsync_gfx;
+static void vsync(struct BoardInfo *b, BOOL end)
+{
+    (void)b; (void)end;
+    if (!vsync_gfx) {
+        struct Library *gl = sys->OpenLibrary(sys, "graphics.library", 54);   /* stays open: the card is never unloaded */
+        if (gl) vsync_gfx = (struct GraphicsIFace *)sys->GetInterface(sys, gl, "main", 1, 0);
+        if (!vsync_gfx) return;
+    }
+    vsync_gfx->WaitTOF(vsync_gfx);
+}
 static BOOL interrupt_stub(struct BoardInfo *b, BOOL on) { (void)b; (void)on; return 0; }
 
 static BOOL find_card(struct Interface *self, struct BoardInfo *b)
@@ -289,13 +318,14 @@ static BOOL find_card(struct Interface *self, struct BoardInfo *b)
         }
         port.vram = vram;
     }
+    clut_ok = PORT[PORT_CLUT_ID] == CLUT_ID;
     b->MemoryBase = b->MemoryIOBase = port.vram;
     b->MemorySize = VRAM;
     return 1;
 }
 static BOOL init_card(struct Interface *self, struct BoardInfo *b, char **tooltypes)
 {
-    static const int types[] = {HICOLOR, TRUEALPHA};
+    static const int types[] = {HICOLOR, TRUEALPHA, CHUNKY};
     (void)tooltypes;
     if (!find_card(self, b)) return 0;
     ((struct card_base *)self->Data.LibBase)->owner = b;
@@ -307,8 +337,8 @@ static BOOL init_card(struct Interface *self, struct BoardInfo *b, char **toolty
     b->PaletteChipType = PCT_Unknown;
     b->BitsPerCannon = 8;
     b->Flags |= BIF_GRANTDIRECTACCESS | BIF_BLITTER;   /* without BIF_BLITTER Picasso96 does not call the drawing hooks */
-    b->SoftSpriteFlags = b->RGBFormats = FORMATS;
-    for (unsigned i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+    b->SoftSpriteFlags = b->RGBFormats = FORMATS | (clut_ok ? RGBFF_CLUT : 0);
+    for (unsigned i = 0; i < sizeof(types) / sizeof(types[0]) - !clut_ok; ++i) {
         b->MaxHorValue[types[i]] = 4095;
         b->MaxVerValue[types[i]] = 2047;
         b->MaxHorResolution[types[i]] = 1920;
@@ -321,7 +351,7 @@ static BOOL init_card(struct Interface *self, struct BoardInfo *b, char **toolty
     b->GetCompatibleFormats = formats; b->ResolvePixelClock = resolve;
     b->GetPixelClock = clock_hz; b->SetClock = noop; b->SetColorArray = colors;
     b->SetMemoryMode = mem_mode; b->SetWriteMask = b->SetClearMask = b->SetReadPlane = mask;
-    b->WaitVerticalSync = vsync_stub; b->SetInterrupt = interrupt_stub; b->WaitBlitter = noop;
+    b->WaitVerticalSync = vsync; b->SetInterrupt = interrupt_stub; b->WaitBlitter = noop;
     /* P96 supplies the software implementations when initializing the board. */
 #define USE_DEFAULT(op) do { if (b->op##Default) b->op = b->op##Default; } while (0)
     USE_DEFAULT(ScrollPlanar);

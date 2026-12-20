@@ -148,6 +148,9 @@
    5: 2 plus the housekeeper stage record pushed to memory by the housekeeper itself.
    6: 2 plus the log pushed to memory by the housekeeper twice a second, so that the run after a watchdog restart
       can hand the end of it to the guest (monitor port). The level meant for a release.
+   7: 2 plus a check of core 1 (PPC_NET_CORE1): silent for 2 s, its stage and the SD counters go to the log every
+      2 s; silent for 20 s, the log is pushed to memory once and the watchdog is no longer fed.
+   6 and 7 do the core 1 check; only 6 pushes the log to memory while all is well.
    On hardware levels 1 and 3 hid a hang for two hours; level 2 did not. */
 #ifndef PPC_WATCHDOG
 #define PPC_WATCHDOG            0

@@ -122,7 +122,7 @@ __attribute__((target("general-regs-only"))) void RCWatchToMemory(void)
 static uint8_t last_log[16384];
 static uint32_t last_n;
 
-#if PPC_WATCHDOG == 6
+#if PPC_WATCHDOG == 6 || PPC_WATCHDOG == 7
 /* Twice a second, from the housekeeper: what was logged since the last call goes from the caches to memory, where
    a watchdog restart leaves it for the next run */
 void RCLogFlush(void)
@@ -140,6 +140,34 @@ void RCLogFlush(void)
     asm volatile("dc cvac, %0" :: "r"(&ppc_host_fault_mask));
     done = total;
 }
+
+#if PPC_NET_CORE1
+/* Diagnostic, from the housekeeper twice a second: while core 1 (SD, USB, cable) is silent, its stage, the cable lock,
+   the SD counters and the PPC go to the log every 2 s. After 20 s the watchdog is no longer fed (see ps_protocol.c),
+   so the board restarts and the next run keeps the end of this log. */
+void SDState(uint32_t *out);
+int RCCore1Stuck(void)
+{
+    static uint64_t said;
+    uint64_t t, freq;
+    const uint64_t seen = __atomic_load_n(&core1_seen, __ATOMIC_ACQUIRE);
+
+    if (!rc_net_core1 || !seen)
+        return 0;
+    asm volatile("mrs %0, CNTPCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(t), "=r"(freq));
+    const int64_t quiet = (int64_t)(t - seen);
+    if (quiet < 2 * (int64_t)freq)
+        return 0;
+    if (t - said >= 2 * freq) {
+        uint32_t sd[2];
+        SDState(sd);
+        said = t;
+        kprintf("[HANG] core 1 silent %d s at stage %d, cable lock %d, SD %d commands last sector %d, PPC PC=%08x MSR=%08x\n",
+                (int)(quiet / (int64_t)freq), rc_core1_stage, busy, sd[0], sd[1], ppc_heartbeat.pc, ppc_heartbeat.msr);
+    }
+    return quiet > 20 * (int64_t)freq;
+}
+#endif
 #endif
 
 void RCSalvage(intptr_t delta)
@@ -387,6 +415,15 @@ static int request(uint8_t *f, uint32_t n)
                 for (int i = 0; i < 2; i++) { d[k++] = v[i] >> 24; d[k++] = v[i] >> 16; d[k++] = v[i] >> 8; d[k++] = v[i]; }
                 break;
             }
+#if PPC_BOARD
+            case 'X': {                     /* screenshot from the video memory of the guest: row, column, count (2 bytes
+                                               each), step (1 byte); see RTGShot() */
+                uint32_t RTGShot(uint32_t y, uint32_t x, uint32_t count, uint32_t step, uint8_t *out, uint32_t max);
+                if (n >= 50)
+                    k = RTGShot((p[1] << 8) | p[2], (p[3] << 8) | p[4], (p[5] << 8) | p[6], p[7], d, 1021);   /* replies: 1024 bytes at most */
+                break;
+            }
+#endif
             case 'M': {                     /* memory of the Amiga: address (4 bytes), length (2 bytes, up to 512) */
                 uint8_t BPPCPeek(uint32_t a);
                 const uint32_t at = (p[1] << 24) | (p[2] << 16) | (p[3] << 8) | p[4];
@@ -453,6 +490,11 @@ static int request(uint8_t *f, uint32_t n)
                 __atomic_clear(&busy, __ATOMIC_RELEASE);    /* core 1 keeps serving the console */
 #endif
                 for (;;) asm volatile("wfe");
+#if PPC_NET_CORE1
+            case 'Z':                       /* test of the core 1 check: core 1 stops here for good, holding the cable */
+                kprintf("[RC] watchdog test: core %d stops with the cable lock held\n", this_core());
+                for (;;) asm volatile("wfe");
+#endif
 #endif
             case 'Q':                       /* self-test: stop serving and go on with the boot */
                 rc_quit = 1;

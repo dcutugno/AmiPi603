@@ -103,6 +103,7 @@ class CardTests(unittest.TestCase):
                 (artifacts / name).write_bytes(('synthetic ' + name).encode())
             if with_usb:
                 (artifacts / m.USB_DRIVER).write_bytes(b'synthetic USB native device')
+                (artifacts / 'SoftComposite').write_bytes(b'synthetic SoftComposite')   # release sets from 0.2.7
             (artifacts / 'minirom.bin').write_bytes(b'\x11\x11synthetic minirom')
             (tmp / 'kick.rom').write_bytes(bytes(512 * 1024))
             pins = copy.deepcopy(m.firmware_fetch.PINS)
@@ -225,7 +226,10 @@ class CardTests(unittest.TestCase):
             updated_layout = b';\n; Update 1\nMODULE Kickstart/mounter.library\n' if with_updates else b''
             expected_files = [(target, (artifacts / name).read_bytes()) for name, target in m.DRIVERS.items()]
             if with_usb:
-                expected_files += [('Kickstart/' + m.USB_DRIVER, b'synthetic USB native device')]
+                expected_files += [('Kickstart/' + m.USB_DRIVER, b'synthetic USB native device'),
+                                   ('Libs/Picasso96/SoftComposite', b'synthetic SoftComposite')]
+                if not with_updates:
+                    expected_files += [('S/User-Startup', b'installed User-Startup\n\n' + m.SOFTCOMPOSITE_BLOCK.encode())]
             if with_updates:
                 expected_files += [('Libs/version.library', b'$VER: version.library 53.21 (fixture)\0'),
                                    ('S/Startup-Sequence', b'classic startup\n' + m.FIRST_BOOT_SCREEN.encode() + b'IPrefs\n'),

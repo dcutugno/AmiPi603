@@ -34,6 +34,12 @@ compile -c "$ROOT/drivers/warp3d/enc.c" -o "$OUT/enc.o"
 link "$ROOT/drivers/rtg/os4.ld" "$OUT/warp3d.o" "$OUT/enc.o" "$OUT/W3D_AmigaPPC.library"
 compile -Wno-deprecated-declarations -c "$ROOT/tests/rtg3d/w3dtest.c" -o "$OUT/w3dtest.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/w3dtest.o" '' "$OUT/w3dtest"
+# SoftComposite: CompositeTagList on the CPU for the RTG card (SDL2 windows), started from S:User-Startup
+compile -c "$ROOT/drivers/rtg/softcomp.c" -o "$OUT/softcomp.o"
+link "$ROOT/tools/build/os4.ld" "$OUT/softcomp.o" '' "$OUT/SoftComposite"
+# PiMon: the monitor of the Pi, the AmigaOS tasks and the system
+compile -c "$ROOT/tools/pimon/pimon.c" -o "$OUT/pimon.o"
+link "$ROOT/tools/build/os4.ld" "$OUT/pimon.o" '' "$OUT/PiMon"
 # AmiPi603Update: the release updater (bsdsocket and AmiSSL from the SDK)
 compile -isystem "$SDK/base/Include/netinclude" -c "$ROOT/tools/update/AmiPi603Update.c" -o "$OUT/update.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/update.o" '' "$OUT/AmiPi603Update"

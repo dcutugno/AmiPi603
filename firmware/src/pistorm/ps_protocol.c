@@ -2508,11 +2508,20 @@ void ps_housekeeper()
             if (PPC_WATCHDOG == 1 || PPC_WATCHDOG == 4) rc_watch.turns++;
             if (now - fed > freq / 2) {            /* fed twice a second, bites after 15 s */
                 fed = now;
-                *PM_WDOG = LE32(PM_WDOG_MAGIC | 0xf0000);
-                *PM_RSTC = LE32((LE32(*PM_RSTC) & 0xffffffcf) | PM_WDOG_MAGIC | PM_RSTC_FULLRST);
+#if (PPC_WATCHDOG == 6 || PPC_WATCHDOG == 7) && PPC_NET_CORE1
+                int RCCore1Stuck(void);
+                const int stuck = RCCore1Stuck();
+                if (!stuck)                         /* core 1 silent for 20 s: let it bite, the log is kept */
+#endif
+                {
+                    *PM_WDOG = LE32(PM_WDOG_MAGIC | 0xf0000);
+                    *PM_RSTC = LE32((LE32(*PM_RSTC) & 0xffffffcf) | PM_WDOG_MAGIC | PM_RSTC_FULLRST);
+                }
                 rc_watch.magic = 0x57444f47;
 #if PPC_WATCHDOG == 6
                 { void RCLogFlush(void); RCLogFlush(); }
+#elif PPC_WATCHDOG == 7 && PPC_NET_CORE1
+                if (stuck) { void RCLogFlush(void); RCLogFlush(); }   /* only now: no extra cache work while all is well */
 #endif
             }
         }

@@ -1,5 +1,17 @@
 # Release notes
 
+## 0.2.7 — SDL2 windows, 8-bit screens and a more robust PowerPC (preview)
+
+- **New: SoftComposite.** Programs that draw with SDL2's default renderer (compositing) showed a black or grey window: the RTG card has no compositing hardware, and AmigaOS has no software path for the triangle mode SDL2 uses. SoftComposite does that compositing on the CPU. Heart of Darkness, Death Rally and the Blues Brothers / Prehistorik 2 engine now show their picture. It is installed in `LIBS:Picasso96/` and started from `S:User-Startup`; create `S:SoftComposite.off` to switch it off.
+- **New: 8-bit screen modes (CLUT) on the RTG card,** in every resolution. Programs that draw 8-bit pictures, such as the software renderer of Quake for AmigaOS 4, show the right picture instead of a garbled one. The card offers these modes only with this firmware or newer.
+- **Fixed: waiting for the vertical blank on RTG screens returned at once.** `WaitBOVP` now waits for the next vertical blank, about 60 times a second, so programs that pace themselves with it get a steady frame rate and leave the CPU to others meanwhile.
+- **Fixed in the PowerPC emulation:** a data storage exception could overwrite two registers (r0 and the stack pointer r1) of the interrupted task, a way for a recoverable fault to turn into a crash. In our memory benchmark only one case (calls spread over 64 code pages) became about 3 % slower.
+- **PiMon** shows whether a process runs native PowerPC or 68k code. PiMon is now described in [PIMON.md](PIMON.md).
+- The remote console can take a screenshot without AmigaOS: `tools/amipi603-console.py <address> shot picture.png`.
+- Firmware and drivers changed: update both with AmiPi603Update. `Update-AmiPi603` also installs SoftComposite and adds it to `S:User-Startup`.
+- Known: SoftComposite works on the CPU and is slower than compositing hardware. Programs that need Warp3D Nova or OpenGL ES 2 (for example the 3D view of Alien Breed 3D) still do not draw; some games hang when they quit.
+- Tested on an Amiga 1200 with a Compute Module 4 (PAL build). Not yet tested: the NTSC build and a Pi 4 Model B with this release.
+
 ## 0.2.6 — updater for AmigaOS, network on the Compute Module 4 (preview)
 
 - **New: AmiPi603Update.** A program for AmigaOS 4.1 that fetches the newest release from GitHub and installs the firmware, the drivers or both, without taking the card out. New cards get it in `SYS:Utilities` with an icon on the Workbench. See [INSTALL.md](INSTALL.md#updating-from-amigaos-amipi603update).
