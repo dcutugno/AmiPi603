@@ -2,6 +2,15 @@
 
 AmiPi603 runs AmigaOS 4.1 Final Edition (Classic) on an Amiga 1200 with a PiStorm32-lite and Raspberry Pi 4. Its Emu68-based firmware emulates a Blizzard PPC accelerator with a PowerPC 603e in system mode, including an MMU, and supplies native OS4 graphics, storage and network drivers. This is a separate project from Emu68.
 
+## What's new in 0.2.7
+
+- SDL2 programs in windows show their picture: the new SoftComposite does the compositing the RTG card lacks.
+- 8-bit (CLUT) screen modes on the RTG card; Quake's software renderer draws correctly.
+- Waiting for the vertical blank on RTG screens works, and an exception no longer overwrites registers of the interrupted task.
+- PiMon shows whether a process runs PowerPC or 68k code ([PiMon](docs/PIMON.md)).
+
+[Changelog](CHANGELOG.md) · [Release notes](docs/RELEASE.md) · [Download](https://github.com/itk80/AmiPi603/releases/latest) · [Project page](https://itk80.github.io/AmiPi603/) · [Compatibility](docs/COMPATIBILITY.md)
+
 ## Why this project exists
 
 AmiPi603 started from a simple wish: to run AmigaOS 4.1 on my own Amiga 1200 with a PiStorm card. I did not want to invest in PowerPC accelerator cards, which have become hard to find. What turned the idea into a full project was my fascination with how ingenious Emu68 and the PiStorm are — the idea that a Raspberry Pi sitting in the CPU socket can become the processor of a classic Amiga.
