@@ -9,6 +9,8 @@
 
 AmiPi603 runs AmigaOS 4.1 Final Edition (Classic) on an Amiga 1200 with a PiStorm32-lite and Raspberry Pi 4. Its Emu68-based firmware emulates a Blizzard PPC accelerator with a PowerPC 603e in system mode, including an MMU, and supplies native OS4 graphics, storage and network drivers. This is a separate project from Emu68.
 
+AmiPi603 is built on the work of others: [Emu68](https://github.com/michalsc/Emu68) by Michal Schulz, the 68k JIT and firmware this project extends, and the [PiStorm](https://github.com/captain-amygdala/pistorm) by Claude Schwarz, the adapter that puts a Raspberry Pi in the Amiga's CPU socket, here in its [PiStorm32-lite](https://github.com/PiStorm/pistorm32-lite-hardware) form for the Amiga 1200.
+
 ## What's new in 0.2.7
 
 - SDL2 programs in windows show their picture: the new SoftComposite does the compositing the RTG card lacks.
@@ -80,7 +82,13 @@ Hardware validation covers one A1200/PiStorm32-lite/Pi 4 setup. Other models are
 
 ## Credits
 
-[Emu68](https://github.com/michalsc/Emu68) by Michal Schulz and its contributors; [PiStorm](https://github.com/captain-amygdala/pistorm), including Claude Schwarz; and the [PiStorm32-lite hardware project](https://github.com/PiStorm/pistorm32-lite-hardware). Full Emu68 credits are preserved in [AUTHORS](firmware/AUTHORS). Thanks also to the WiFiPi.device, Mesa, Raspberry Pi and other dependency authors identified in [NOTICE](NOTICE).
+AmiPi603 would not exist without these projects:
+
+- [Emu68](https://github.com/michalsc/Emu68) by Michal Schulz and its contributors: the 68k JIT, the bare-metal Raspberry Pi firmware and the PiStorm bus code that AmiPi603's PowerPC emulation is built into, together with the AROS files, the WarpOS header and the PiStorm FPGA images it ships. Full Emu68 credits are preserved in [AUTHORS](firmware/AUTHORS).
+- [PiStorm](https://github.com/captain-amygdala/pistorm) by Claude Schwarz and its community: the hardware idea and the Picasso96 card headers the RTG driver uses.
+- [PiStorm32-lite](https://github.com/PiStorm/pistorm32-lite-hardware): the Amiga 1200 adapter AmiPi603 runs on.
+
+Thanks also to the WiFiPi.device, Mesa, Raspberry Pi and other dependency authors identified in [NOTICE](NOTICE).
 
 ## Licence
 

@@ -53,4 +53,12 @@ Which games and programs were tested, and how they behave: [Compatibility](COMPA
 
 [Installation](INSTALL.md) · [Compatibility](COMPATIBILITY.md) · [PiMon](PIMON.md) · [Release notes](RELEASE.md) · [Status and measurements](STATUS.md) · [USB storage](USB.md) · [Remote console](CONSOLE.md) · [Building from source](BUILD.md) · [Architecture](ARCHITECTURE.md) · [Source code](https://github.com/itk80/AmiPi603)
 
+## Built on the work of others
+
+- [Emu68](https://github.com/michalsc/Emu68) by Michal Schulz: the 68k JIT and Raspberry Pi firmware that AmiPi603's PowerPC emulation is built into.
+- [PiStorm](https://github.com/captain-amygdala/pistorm) by Claude Schwarz: the adapter that makes a Raspberry Pi the CPU of a classic Amiga.
+- [PiStorm32-lite](https://github.com/PiStorm/pistorm32-lite-hardware): its Amiga 1200 version, the hardware AmiPi603 runs on.
+
+Please report AmiPi603 problems on the [AmiPi603 issue tracker](https://github.com/itk80/AmiPi603/issues), not to these projects.
+
 AmiPi603 is free software under the Mozilla Public License 2.0. It is not affiliated with Hyperion Entertainment, the PiStorm project or Raspberry Pi Ltd.
