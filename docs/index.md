@@ -1,3 +1,5 @@
+<p align="center"><img src="images/logo-light.svg" alt="AmiPi603" width="460"></p>
+
 # AmiPi603
 
 AmiPi603 runs AmigaOS 4.1 Final Edition on an Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4 or Compute Module 4. The Pi emulates a PowerPC 603e on a Blizzard PPC board; the Amiga's own chipset, Paula and drives stay in use. Graphics go out through the Pi's HDMI port (an RTG card with 2D acceleration and Warp3D on the Pi's GPU), and the SD card, USB storage and wired network of the Pi are available to AmigaOS (Wi-Fi is supported, but joining a network with the release firmware is not yet verified).

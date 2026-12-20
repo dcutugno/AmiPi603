@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo-light.svg" alt="AmiPi603" width="460">
+  </picture>
+</p>
+
 # AmiPi603
 
 AmiPi603 runs AmigaOS 4.1 Final Edition (Classic) on an Amiga 1200 with a PiStorm32-lite and Raspberry Pi 4. Its Emu68-based firmware emulates a Blizzard PPC accelerator with a PowerPC 603e in system mode, including an MMU, and supplies native OS4 graphics, storage and network drivers. This is a separate project from Emu68.
