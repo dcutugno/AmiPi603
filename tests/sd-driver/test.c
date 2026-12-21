@@ -1281,8 +1281,8 @@ int main(int argc, char **argv)
     CHECK(init(&base, 0, &exec_if) == &base);
     manager_if.Data.LibBase = &base.device.dd_Library;
     CHECK(base.device.dd_Library.lib_Version == 1 && base.device.dd_Library.lib_Revision == 6);
-    CHECK(strstr(base.device.dd_Library.lib_IdString, " 1.6") != NULL);
-    CHECK(strstr(resident.rt_IdString, " 1.6") != NULL);
+    CHECK(strstr(base.device.dd_Library.lib_IdString, " 1.7") != NULL);
+    CHECK(strstr(resident.rt_IdString, " 1.7") != NULL);
     CHECK(base.async == (suite_async && !SD_FORCE_SYNC));
     test_completion(); test_rw(); test_query(); test_boot_unit();
     test_mode_sense();

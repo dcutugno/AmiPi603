@@ -31,12 +31,16 @@
         0x44  WAIT: read only, the STATE after up to SD_WAIT_US (600 us) spent here waiting for QUEUED/RUNNING to end
         0x48  PPC_SD_BOOT: read only, sectors of the first FAT partition of the card (0: none). A first sector with
               bit 31 set is in that partition instead of the drive; CAPS bit 2 says so.
+        0x4c  PPC_SD_SLICES: read only, number (0..7) of further type 0x76 partitions after the first. 0x50 + 4 * (n - 1)
+              gives the sectors of slice n. A first sector with bits 28-30 = n (bit 31 clear) is in slice n instead of
+              the drive; CAPS bit 3 says so. Only offered when the first drive and every slice are below 2^28 sectors.
 
     Commands 0x101/0x102 submit a read/write (status 8 accepted, 9 busy); 0x103 collects a successful read.
     SD_ASYNC=0 preserves the old port, including zero reads of the new registers.
 
     The drive is the first primary partition of type 0x76 of the card, the same thing brcm-emmc.device shows as
     its unit 1: a whole Amiga disk with its own RDB. Whole-card export without an MBR is opt-in.
+    With PPC_SD_SLICES each further such partition is a drive of its own (own RDB), like the units of brcm-sdhc.device.
     With PPC_SD_BOOT the first FAT partition (the boot files of the Pi) is a second slice, see 0x48.
 
     The controller is the second SDHCI of the BCM2711 (EMMC2), polled, one command at a time.
@@ -94,6 +98,9 @@ enum { ST_OK, ST_ABSENT, ST_RANGE, ST_IO, ST_RETRY, ST_TIMEOUT, ST_CARD, ST_PROT
 #ifndef PPC_SD_BOOT
 #define PPC_SD_BOOT 0
 #endif
+#ifndef PPC_SD_SLICES
+#define PPC_SD_SLICES 1
+#endif
 #ifndef SD_ASYNC
 #define SD_ASYNC 1
 #endif
@@ -134,6 +141,8 @@ static uint8_t bounce[SD_MAX_SECTORS * 512];
 static uint8_t scratch[512];                  /* CMD6/MBR must never overwrite a staged write */
 static uint32_t published_size, published_lba;
 static uint32_t boot_start, boot_size, published_boot;   /* PPC_SD_BOOT: the FAT partition */
+#define SD_SLICES 7                                      /* PPC_SD_SLICES: the 0x76 partitions after the first */
+static uint32_t slice_start[SD_SLICES], slice_size[SD_SLICES], published_slice[SD_SLICES], published_slices;
 
 /* Fixed version-1 ABI. One retained slot; no guest pointer may cross QUEUED. */
 enum { IDLE, PREPARING, QUEUED, RUNNING, DONE, COLLECTED, CLOSED };
@@ -593,6 +602,7 @@ static uint32_t le32(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16
 static int card_init_once(void)
 {
     uint32_t ocr = 0, card_sectors, r1, r2, r3, start = 0, sectors = 0;
+    uint32_t more_start[SD_SLICES] = { 0 }, more_size[SD_SLICES] = { 0 }, more = 0;
     uint64_t capacity;
 
     if (gate() & SD_DENIED) return failure(ST_IO);
@@ -697,11 +707,21 @@ static int card_init_once(void)
         return 0;
     if (scratch[510] == 0x55 && scratch[511] == 0xaa)
     {
-        for (const uint8_t *p = scratch + 0x1be; p < scratch + 0x1fe && !sectors; p += 16)
-            if (p[4] == 0x76 && le32(p + 8) < card_sectors && le32(p + 12) <= card_sectors - le32(p + 8)) {
-                start = le32(p + 8);
-                sectors = le32(p + 12);
+        for (const uint8_t *p = scratch + 0x1be; p < scratch + 0x1fe; p += 16)
+            if (p[4] == 0x76 && le32(p + 12) && le32(p + 8) < card_sectors && le32(p + 12) <= card_sectors - le32(p + 8)) {
+                if (!sectors) {
+                    start = le32(p + 8);
+                    sectors = le32(p + 12);
+                }
+#if PPC_SD_SLICES
+                else if (more < SD_SLICES && le32(p + 12) <= 0x10000000u) {
+                    more_start[more] = le32(p + 8);
+                    more_size[more++] = le32(p + 12);
+                }
+#endif
             }
+        /* The slice number sits in bits 28-30 of the sector, so the first drive must stay below them */
+        if (sectors > 0x10000000u) more = 0;
 #if PPC_SD_BOOT
         boot_start = boot_size = 0;
         for (const uint8_t *p = scratch + 0x1be; p < scratch + 0x1fe && !boot_size; p += 16)
@@ -714,16 +734,29 @@ static int card_init_once(void)
     }
     else if (whole_card)
         sectors = card_sectors;
-    if (drive_size && (drive_start != start || drive_size != sectors)) {
+    if (drive_size && (drive_start != start || drive_size != sectors || published_slices != more)) {
         phase = "slice-changed";
         return failure(ST_CARD);
     }
+    for (uint32_t i = 0; drive_size && i < more; i++)
+        if (slice_start[i] != more_start[i] || slice_size[i] != more_size[i]) {
+            phase = "slice-changed";
+            return failure(ST_CARD);
+        }
     drive_start = start;
     drive_size = sectors;
+    for (uint32_t i = 0; i < SD_SLICES; i++) {
+        slice_start[i] = more_start[i];
+        slice_size[i] = more_size[i];
+        __atomic_store_n(&published_slice[i], more_size[i], __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&published_slices, more, __ATOMIC_RELEASE);
     __atomic_store_n(&published_size, sectors, __ATOMIC_RELEASE);
     __atomic_store_n(&published_boot, boot_size, __ATOMIC_RELEASE);
     kprintf("[SD] card of %d MB, %s; drive for the PPC: start %d, sectors %d\n", card_sectors >> 11,
             block_addressed ? "block addressed" : "byte addressed", drive_start, drive_size);
+    for (uint32_t i = 0; i < more; i++)
+        kprintf("[SD] drive %d for the PPC: start %d, sectors %d\n", i + 1, slice_start[i], slice_size[i]);
     if (boot_size) kprintf("[SD] boot partition for the PPC: start %d, sectors %d\n", boot_start, boot_size);
     return drive_size != 0;
 }
@@ -793,6 +826,11 @@ void SDReset(void)
     drive_start = drive_size = rca = io_error = 0;
     boot_start = boot_size = 0;
     __atomic_store_n(&published_boot, 0, __ATOMIC_RELEASE);
+    for (uint32_t i = 0; i < SD_SLICES; i++) {
+        slice_start[i] = slice_size[i] = 0;
+        __atomic_store_n(&published_slice[i], 0, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&published_slices, 0, __ATOMIC_RELEASE);
     reg_lba = reg_count = reg_buffer = retry_address = 0;
     __atomic_store_n(&published_lba, 0, __ATOMIC_RELEASE);
     status = ST_ABSENT;
@@ -993,13 +1031,32 @@ static void copy_pages(uint32_t address, uint32_t count, int write, uint8_t **pa
     }
 }
 
+/* PPC_SD_SLICES: how many further drives the card has, and the size of each (0 when none, or without the feature) */
+static uint32_t slices_count(void)
+{
+    return PPC_SD_SLICES ? __atomic_load_n(&published_slices, __ATOMIC_ACQUIRE) : 0;
+}
+static uint32_t slice_sectors(uint32_t i)
+{
+    return PPC_SD_SLICES && i < SD_SLICES ? __atomic_load_n(&published_slice[i], __ATOMIC_ACQUIRE) : 0;
+}
+
 /* The sectors of the card for a guest request: the drive, or with bit 31 the boot partition. 0: outside both. */
 static int card_sector(uint32_t lba, uint32_t count, uint32_t *first)
 {
     uint32_t start = drive_start, size = drive_size;
+    int other = 0;
 #if PPC_SD_BOOT
-    if (lba & 0x80000000u) { start = boot_start; size = boot_size; lba &= 0x7fffffffu; }
+    if (lba & 0x80000000u) { start = boot_start; size = boot_size; lba &= 0x7fffffffu; other = 1; }
 #endif
+#if PPC_SD_SLICES
+    if (!other && published_slices && (lba >> 28)) {
+        const uint32_t n = lba >> 28;
+        if (n > published_slices) return 0;
+        start = slice_start[n - 1]; size = slice_size[n - 1]; lba &= 0x0fffffffu;
+    }
+#endif
+    (void)other;
     if (!size || lba >= size || count > size - lba) return 0;
     *first = start + lba;
     return 1;
@@ -1009,6 +1066,16 @@ static int card_sector(uint32_t lba, uint32_t count, uint32_t *first)
 static int published_range(uint32_t lba, uint32_t count)
 {
     uint32_t size = __atomic_load_n(&published_size, __ATOMIC_ACQUIRE);
+#if PPC_SD_SLICES
+    const uint32_t slices = __atomic_load_n(&published_slices, __ATOMIC_ACQUIRE);
+    if (!(lba & 0x80000000u) && slices && (lba >> 28)) {
+        const uint32_t n = lba >> 28;
+        if (n > slices) return 0;
+        size = __atomic_load_n(&published_slice[n - 1], __ATOMIC_ACQUIRE);
+        lba &= 0x0fffffffu;
+        return size && lba < size && count <= size - lba;
+    }
+#endif
 #if PPC_SD_BOOT
     if (lba & 0x80000000u) {
         if (!size) return 1;
@@ -1302,6 +1369,9 @@ static uint32_t sd_port(uint32_t offset, int size, int write, uint32_t value)
         case 0x20: return retry_address;
         case 0x18: return write ? guest_trace(value) : 0;
         case 0x48: return PPC_SD_BOOT ? __atomic_load_n(&published_boot, __ATOMIC_ACQUIRE) : 0;
+        case 0x4c: return slices_count();
+        case 0x50: case 0x54: case 0x58: case 0x5c: case 0x60: case 0x64: case 0x68:
+            return slice_sectors((offset - 0x50) >> 2);
     }
     return 0;
 }
@@ -1376,8 +1446,12 @@ uint32_t SDPort(uint32_t offset, int size, int write, uint32_t value)
         switch (offset) {
             case 0x24: r = 0x53440100 | (__atomic_load_n(&worker_ready, __ATOMIC_ACQUIRE)
                            && __atomic_load_n(&init_ready, __ATOMIC_ACQUIRE) ? 3 : 0)
-                           | (PPC_SD_BOOT && __atomic_load_n(&published_boot, __ATOMIC_ACQUIRE) ? 4 : 0); break;
+                           | (PPC_SD_BOOT && __atomic_load_n(&published_boot, __ATOMIC_ACQUIRE) ? 4 : 0)
+                           | (slices_count() ? 8 : 0); break;
             case 0x48: r = PPC_SD_BOOT ? __atomic_load_n(&published_boot, __ATOMIC_ACQUIRE) : 0; break;
+            case 0x4c: r = slices_count(); break;
+            case 0x50: case 0x54: case 0x58: case 0x5c: case 0x60: case 0x64: case 0x68:
+                r = slice_sectors((offset - 0x50) >> 2); break;
             case 0x28:
                 if (write && state == IDLE && !(gate() & SD_DENIED)) request_id = value;
                 r = request_id; break;

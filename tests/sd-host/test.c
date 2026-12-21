@@ -2368,6 +2368,41 @@ int main(void)
         puts("group B: FAT boot partition through bit 31 (PPC_SD_BOOT)");
     }
 #endif
+#if PPC_SD_SLICES
+    /* Further type 0x76 partitions: sectors 2112.. (1024) and 3136.. (512), reached with slice number << 28 */
+    {
+        enum { S1_START = 2112, S1_SIZE = 1024, S2_START = 3136, S2_SIZE = 512 };
+        uint8_t *e;
+        fresh(1);
+        e = card + 0x1ce; e[4] = 0x76; put32(e + 8, S1_START); put32(e + 12, S1_SIZE);
+        e = card + 0x1de; e[4] = 0x76; put32(e + 8, S2_START); put32(e + 12, S2_SIZE);
+        init();
+        CHECK("slices: count on 0x4c", SDPort(0x4c, 4, 0, 0) == 2);
+        CHECK("slices: size of slice 1 on 0x50", SDPort(0x50, 4, 0, 0) == S1_SIZE);
+        CHECK("slices: size of slice 2 on 0x54", SDPort(0x54, 4, 0, 0) == S2_SIZE);
+        CHECK("slices: no slice 3", SDPort(0x58, 4, 0, 0) == 0);
+        CHECK("slices: drive unchanged", SDPort(0x10, 4, 0, 0) == PART_SIZE);
+        CHECK("slices: slice 1 read", port(1u << 28 | 5, 2, GUEST_BASE, 0) == ST_OK
+              && !memcmp(guest, &card[(S1_START + 5) * 512], 1024));
+        CHECK("slices: slice 2 read", port(2u << 28 | 7, 1, GUEST_BASE, 0) == ST_OK
+              && !memcmp(guest, &card[(S2_START + 7) * 512], 512));
+        CHECK("slices: slice 2 last sector", port(2u << 28 | (S2_SIZE - 1), 1, GUEST_BASE, 0) == ST_OK
+              && !memcmp(guest, &card[(S2_START + S2_SIZE - 1) * 512], 512));
+        CHECK("slices: past the end of slice 2 refused", port(2u << 28 | S2_SIZE, 1, GUEST_BASE, 0) == ST_RANGE);
+        CHECK("slices: straddling the end refused", port(1u << 28 | (S1_SIZE - 1), 2, GUEST_BASE, 0) == ST_RANGE);
+        CHECK("slices: no slice 3 to read", port(3u << 28, 1, GUEST_BASE, 0) == ST_RANGE);
+        CHECK("slices: drive read unchanged", port(9, 1, GUEST_BASE, 0) == ST_OK
+              && !memcmp(guest, &card[(PART_START + 9) * 512], 512));
+        CHECK("published range: slice inside", published_range(1u << 28 | 1000, 24));
+        CHECK("published range: slice outside", !published_range(1u << 28 | 1000, 25));
+        CHECK("published range: no such slice", !published_range(3u << 28, 1));
+        fresh(1);
+        init();
+        CHECK("one 0x76 partition: no slices", SDPort(0x4c, 4, 0, 0) == 0 && SDPort(0x50, 4, 0, 0) == 0);
+        CHECK("one 0x76 partition: slice sector refused", port(1u << 28, 1, GUEST_BASE, 0) == ST_RANGE);
+        puts("group S: further type 0x76 partitions as slices (PPC_SD_SLICES)");
+    }
+#endif
     extra_tests();
     stage3_tests();
     stage4_tests();
