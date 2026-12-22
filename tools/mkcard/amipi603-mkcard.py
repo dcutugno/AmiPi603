@@ -141,8 +141,13 @@ def install(system, artifacts, disc):
     layout.write_text(text, encoding='latin-1', newline='\n')
     config = find(kick, 'diskboot.config')
     text = config.read_text(encoding='latin-1')
-    if 'amigappc-sd.device' not in text:
-        text = text.rstrip() + '\namigappc-sd.device 1 1\n'
+    # "device units flags": units 0 to 8 (the first Amiga partition, the FAT boot partition and up to 7 more
+    # type 0x76 partitions), flag 1 = mount hard disks. An older "1 1" entry only scanned unit 0.
+    entry = 'amigappc-sd.device 9 1'
+    lines = [entry if line.split()[:1] == ['amigappc-sd.device'] else line for line in text.splitlines()]
+    if entry not in lines:
+        lines.append(entry)
+    text = '\n'.join(lines) + '\n'
     config.write_text(text, encoding='latin-1', newline='\n')
     for name, destination in DRIVERS.items():
         parent, name_on_disk = destination.rsplit('/', 1)

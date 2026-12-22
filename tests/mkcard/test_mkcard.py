@@ -271,7 +271,7 @@ class CardTests(unittest.TestCase):
                     ('Devs/NetInterfaces/AmigaPPCNet', b'device=amigappc-net.device\nunit=0\nconfigure=dhcp\n'),
                     ('Prefs/Env-Archive/Warp3D/HWDriver', b'W3D_AmigaPPC.library\n'),
                     ('Kickstart/KickLayout-A1200', b'MODULE Kickstart/A1200/scsi.device_ppc.kmod\nMODULE Kickstart/amigappc-sd.device\n' + updated_layout + (b'MODULE Kickstart/amigappc-usb.device\n' if with_usb else b'')),
-                    ('Kickstart/diskboot.config', b'example.device 1 1\namigappc-sd.device 1 1\n'),
+                    ('Kickstart/diskboot.config', b'example.device 1 1\namigappc-sd.device 9 1\n'),
                     ('Prefs/Env-Archive/MUI/<<Global>>.prefs', b'synthetic MUI prefs'),
                     ('Odd|Dir/a?b*"c%41', b'nested escaped names')]:
                 extracted = tmp / 'readback'
