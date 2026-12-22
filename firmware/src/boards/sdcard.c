@@ -50,7 +50,13 @@
 #include <stdint.h>
 #include "support.h"
 
+#ifdef BCM2712
+#include "ppc_platform.h"
+/* TTBR1 device mapping, independent of the current PPC translation root. */
+#define EMMC PI5_SD_HOST
+#else
 #define EMMC        0xf2340000UL
+#endif
 enum { BLKSIZECNT = 0x04, ARG1 = 0x08, CMDTM = 0x0c, RESP0 = 0x10, DATA = 0x20, STATUS = 0x24, CONTROL0 = 0x28,
        CONTROL1 = 0x2c, INTERRUPT = 0x30, IRPT_MASK = 0x34, IRPT_EN = 0x38, CAPS = 0x40 };
 enum { INT_CMD_DONE = 0x0001, INT_DATA_DONE = 0x0002, INT_WRITE_RDY = 0x0010, INT_READ_RDY = 0x0020, INT_ERROR = 0x8000 };
@@ -603,7 +609,11 @@ static int card_init_once(void)
     /* brcm-emmc.device may retune EMMC2 between SDInit and the PPC
        takeover. CAPS and the startup mailbox sample can both still
        say 100 MHz. Refresh before CMD0, including on reinitialization. */
+#ifdef BCM2712
+    uint32_t rate = PI5_SD_CLOCK;               /* fixed source on the Pi 5, as in SDInit */
+#else
     uint32_t rate = get_clock_rate(12);
+#endif
     if (gate() & SD_DENIED) return failure(ST_IO);
     /* The mailbox can be busy (V3D, USB start-up). A rate read at an earlier takeover of this session
        is still right; the start-up sample is not, so without one the card stays down this time. */
@@ -904,7 +914,12 @@ void SDResume(void)
 */
 void SDInit(int selftest)
 {
+#ifdef BCM2712
+    /* Same fixed source as /emu68/brcm-emmc in start.c. */
+    base_clock = PI5_SD_CLOCK;
+#else
     base_clock = get_clock_rate(12);
+#endif
     kprintf("[SD] port for the PPC at 0x00f70000, controller clock %d Hz\n", base_clock);
     if (selftest)
     {
@@ -1438,7 +1453,6 @@ uint32_t SDPort(uint32_t offset, int size, int write, uint32_t value)
     return legacy_port(offset, size, write, value);
 }
 
-#endif /* PPC_BOARD */
 
 /* Remote control: how many commands the guest gave, and the sector of the last one */
 void SDState(uint32_t *out)
@@ -1446,3 +1460,5 @@ void SDState(uint32_t *out)
     out[0] = __atomic_load_n(&commands, __ATOMIC_ACQUIRE);
     out[1] = __atomic_load_n(&published_lba, __ATOMIC_ACQUIRE);
 }
+
+#endif /* PPC_BOARD */

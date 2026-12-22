@@ -1,7 +1,11 @@
 /* This Source Code Form is subject to the Mozilla Public License, v. 2.0.
  * If a copy was not distributed with this file, see http://mozilla.org/MPL/2.0/. */
 #pragma once
+#if PI5_V3D
+#include "../bcm2712/v71_mt.h"
+#else
 #include "v3d_mt_blocks.h"
+#endif
 
 static uint8_t* mtEmit(uint8_t* p, unsigned block)
 {

@@ -43,6 +43,11 @@
 #define PPC_STREAM_UNROLL       0
 #endif
 
+/* Share only the fast dispatch tail of counted loop exits. */
+#ifndef PPC_SHARE_CTR_EXIT
+#define PPC_SHARE_CTR_EXIT      0
+#endif
+
 /* Set 1 to return the NaN PowerPC returns (first NaN operand, quiet), costs few instructions per FPU operation */
 #ifndef PPC_NAN_PROPAGATION
 #define PPC_NAN_PROPAGATION     0
@@ -59,6 +64,14 @@
 */
 #ifndef PPC_SYSTEM_MODE
 #define PPC_SYSTEM_MODE         0
+#endif
+
+/* Opt-in until OS4 timer behavior has been checked on each board. */
+#ifndef PPC_VIRTUAL_DEC
+#define PPC_VIRTUAL_DEC 0
+#endif
+#if PPC_VIRTUAL_DEC && !PPC_SYSTEM_MODE
+#error "PPC_VIRTUAL_DEC requires PPC_SYSTEM_MODE"
 #endif
 
 #if PPC_M68K_HCALL && !PPC_SYSTEM_MODE
@@ -119,15 +132,42 @@
 
 /* Wake experiments, off: on the A1200 they cost about 14 % of PPC speed and did not cure the late wake-ups
    (those were lock starvation, see sd_reset_service in boards/blizzardppc.c). */
-/* Let translated inner loops observe board events (the interrupt line) without leaving each iteration. */
+#ifndef PPC_IRQ_TIMING
+#define PPC_IRQ_TIMING          0
+#endif
+#if PPC_IRQ_TIMING && (!PPC_BOARD || !PPC_BRIDGE || !PPC_VIRTUAL_DEC)
+#error "PPC_IRQ_TIMING requires the board, bridge and virtual decrementer"
+#endif
+/* Let translated inner loops observe board events without leaving each iteration. */
 #ifndef PPC_BRIDGE_LOOP_POLL
 #define PPC_BRIDGE_LOOP_POLL    0
+#endif
+#ifndef PPC_V3D_PREPARE
+#define PPC_V3D_PREPARE         0
+#endif
+#if PPC_V3D_PREPARE && !defined(V3D_HOST_TEST) && (!PPC_BOARD || !PPC_BRIDGE || !PPC_V3D)
+#error "PPC_V3D_PREPARE requires a V3D board and bridge"
+#endif
+#ifndef PPC_IRQ_SPANS
+#define PPC_IRQ_SPANS           0
+#endif
+#if PPC_IRQ_SPANS && !PPC_IRQ_TIMING
+#error "PPC_IRQ_SPANS requires IRQ timing"
+#endif
+#ifndef PPC_BRIDGE_INLINE
+#define PPC_BRIDGE_INLINE       0
+#endif
+#if PPC_BRIDGE_INLINE && (!PPC_BRIDGE || !PPC_BRIDGE_LOOP_POLL)
+#error "PPC_BRIDGE_INLINE requires bridge loop polling"
 #endif
 #ifndef PPC_BRIDGE_IDLE_EXIT
 #define PPC_BRIDGE_IDLE_EXIT    0       /* Dispatch loops without guest memory accesses */
 #endif
 #ifndef PPC_BRIDGE_WAIT_YIELD
 #define PPC_BRIDGE_WAIT_YIELD   0       /* Dispatch wait instead of sleeping on INT64 */
+#endif
+#ifndef PPC_BRIDGE_WATCH
+#define PPC_BRIDGE_WATCH        1       /* #22: test bench BR_WATCH checked on every memo hit and C turn; 0 drops it */
 #endif
 #ifndef PPC_BRIDGE_ORDERED
 #define PPC_BRIDGE_ORDERED      0       /* Acquire/release control-page access */
@@ -213,8 +253,8 @@
 #ifndef PPC_TLB_SETS_LOG2
 #define PPC_TLB_SETS_LOG2       5
 #endif
-#if PPC_TLB_SETS_LOG2 < 5 || PPC_TLB_SETS_LOG2 > 12
-#error PPC_TLB_SETS_LOG2_must_be_between_5_and_12
+#if PPC_TLB_SETS_LOG2 < 5 || PPC_TLB_SETS_LOG2 > 13
+#error PPC_TLB_SETS_LOG2_must_be_between_5_and_13
 #endif
 
 /* The data TLB uses PPC_TLB_SETS_LOG2. Instruction coverage can be tuned independently. */
@@ -225,9 +265,17 @@
 #error PPC_ITLB_SETS_LOG2_must_be_between_5_and_12
 #endif
 
-/* Track loaded slots per 603e congruence class to reduce the cost of tlbie on expanded TLBs. */
+/* tlbie: 0 scans the class, 1 tracks individual ways, 2 tracks populated sets. */
 #ifndef PPC_TLB_SPARSE_INVALIDATE
 #define PPC_TLB_SPARSE_INVALIDATE 0
+#endif
+#if PPC_TLB_SPARSE_INVALIDATE < 0 || PPC_TLB_SPARSE_INVALIDATE > 2
+#error PPC_TLB_SPARSE_INVALIDATE_must_be_0_1_or_2
+#endif
+
+/* Experimental lookup in the sorted exception ranges emitted by the PPC JIT. */
+#ifndef PPC_JIT_FAULT_SEARCH
+#define PPC_JIT_FAULT_SEARCH    0
 #endif
 
 /* Processor version reported in system mode: 603e as modelled by QEMU "603e" */

@@ -119,6 +119,9 @@ public:
     uint32_t* getPC() const { return tc_PPCCodePtr; }
     void setPC(uint32_t* pc) { tc_PPCCodePtr = pc; }
     void setPCStart(uint32_t* pc) { tc_PPCCodeStart = pc; }
+#if PPC_FAST_INDIRECT_ACTIVE && PPC_SHARE_CTR_EXIT
+    bool tc_StreamBranch = false;
+#endif
     void flushPC();
     void resetOffsetPC() { tc_pc_rel = 0; }
     bool tc_FPChecked = false;
@@ -128,7 +131,7 @@ public:
 #endif
     void emitException(uint16_t type, uint32_t srr1_bit = 0);
     void emitEnterException(uint8_t ctx, uint16_t type, uint32_t srr1_bit);
-    void emitLocalExit(uint32_t insn_fixup);
+    void emitLocalExit(uint32_t insn_fixup, bool deferDispatch = false);
     void emitUnitExit();
     uint32_t tc_FaultTable = 0, tc_FaultCount = 0;
     void faultReset() { fault_row_count = fault_code_count = 0; fault_last_count = -1; fault_watch = false; }

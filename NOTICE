@@ -49,19 +49,18 @@ Provenance and distribution decisions
   The old OS4 Ethernet device explicitly says it was adapted FROM our network
   device, explaining the shared SANA-II code, not the reverse direction.
 
-  Inherited AROS files: AROS Public License 1.1. The twelve utility/font/header
+  Inherited AROS files: AROS Public License 1.1. The utility/font/header
   files come unchanged from Emu68 commit 61a61f7, with their original notices.
   The full licence is in licenses/AROS-APL-1.1.txt; authoritative source:
   https://aros.sourceforge.io/license.html
   File digests and byte-for-byte upstream comparisons are in docs/PROVENANCE.md.
 
-  WarpOS header, (C) 1998 Haage & Partner, distributed unchanged as in upstream Emu68.
-  This describes src/ppc/include/powerpc/powerpc_protos.h at commit 61a61f7;
-  its original notice is retained, without relicensing it as our own code.
-
   PiStorm FPGA images: PiStorm project, MIT, Copyright (c) 2021 PiStorm developers.
-  Full licence: licenses/PiStorm-MIT.txt. The three compressed images match
-  upstream Emu68 commit 61a61f7 exactly; SHA-256 values are in docs/PROVENANCE.md.
+  Full licence: licenses/PiStorm-MIT.txt. Three compressed images match
+  upstream Emu68 commit 61a61f7 exactly; the Raspberry Pi 5 image
+  (firmware_ps32_bcm2712.bin.gz) and the Pi 5 SD driver for AmigaOS
+  (brcm-emmc-bcm2712.device.h) match the Emu68 BCM2712 port by Claude Schwarz,
+  commit e76fe62c. SHA-256 values are in docs/PROVENANCE.md.
   Source project: https://github.com/captain-amygdala/pistorm
 
   Raspberry Pi boot firmware and Cypress Wi-Fi firmware are NOT redistributed

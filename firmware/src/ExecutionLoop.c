@@ -24,7 +24,9 @@
 register uint64_t (*ARMCode)() __asm__("x12");
 extern uint32_t EPOCH;
 
-extern void M68K_RaiseTraceException(void);
+extern void M68K_RaiseTraceException(uint32_t address);
+extern void M68K_RaiseUnalignedPCException(void);
+
 
 #if 0
 static inline uint32_t getLastPC()
@@ -440,6 +442,13 @@ void ProcessIRQ(struct M68KState *ctx)
         }
         A0 = a0; A1 = a1; A2 = a2; A3 = a3; A4 = a4; PC = old_pc;
     }
+#elif defined(BCM2712)
+    /* BCM2712 without the PPC board: the bus housekeeper reports KBRESET; leave the JIT loop to handle it */
+    if (unlikely(ctx->INTF.RESET))
+    {
+        ARMCode = 0;
+        return;
+    }
 #endif
 
     /* Find out requested IPL level based on ARM state and real IPL line */
@@ -462,7 +471,7 @@ void ProcessIRQ(struct M68KState *ctx)
 
         /* Now, if Higher-level interrupt was coming from Paula, report it */
 #if defined(PISTORM)
-        /* On PiStorm32 IPL level is obtained by second CPU core from the GPIO directly */
+        /* On PiStorm32 / BCM2712 IPL level is obtained by second CPU core directly */
         if (ctx->INTF.IPL > level)
         {
             level = ctx->INTF.IPL;
@@ -592,6 +601,14 @@ void InterpreterLoop()
             return;
         }
 #endif
+        /*
+            Attempting to execute code at odd address throws exception.
+        */
+        if (unlikely((PC & 1) != 0)) {
+            M68K_RaiseUnalignedPCException();
+            continue;
+        }
+
         /* 
             Small "improved" version of code below, saves register shuffling 
             done by gcc which does not handle the global register variables well
@@ -643,7 +660,16 @@ void TraceInterpreterLoop()
 #endif
         globals.trace_branch_flag = false;
 
+        /*
+            Attempting to execute code at odd address throws exception.
+        */
+        if (unlikely((PC & 1) != 0)) {
+            M68K_RaiseUnalignedPCException();
+            continue;
+        }
+
         uint32_t opcode;
+        uint32_t insn_address = PC;
         void (*code)(uint32_t);
         asm volatile(
             "ldrh	%w0, [%2]\n\t"
@@ -668,10 +694,10 @@ void TraceInterpreterLoop()
         {
             uint32_t tbits = getSR() & (SR_T0 | SR_T1);
             if (tbits == SR_T1) {
-                M68K_RaiseTraceException();
+                M68K_RaiseTraceException(insn_address);
                 traceTaken = true;
             } else if (tbits == SR_T0 && globals.trace_branch_flag) {
-                M68K_RaiseTraceException();
+                M68K_RaiseTraceException(insn_address);
                 traceTaken = true;
             }
         }
@@ -804,6 +830,18 @@ void MainLoop()
     /* The JIT loop is running forever */
     while(1)
     {
+#if defined(BCM2712) && defined(PISTORM)
+        /* The PPC board uses RESET for halt, MapROM and deferred SD reset too.
+           Only its handler in the JIT loop can distinguish these cases. */
+        if (unlikely(ctx->INTF.RESET) && !globals.blizzard_ppc) {
+            extern void bcm2712_handle_kbreset(struct M68KState *ctx);
+            M68K_SaveContext(ctx);
+            bcm2712_handle_kbreset(ctx);
+            LRU_InvalidateAll();
+            setLastPC(0xffffffff);
+            M68K_LoadContext(ctx);
+        }
+#endif
 #ifndef PISTORM_ANY_MODEL
         if (unlikely(PC == 0)) {
             M68K_SaveContext(ctx);

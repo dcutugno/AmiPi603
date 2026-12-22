@@ -11,7 +11,8 @@
 
 // Host-endian data appended to an exit. Only the PPC core writes it; executable bytes never change.
 struct PPCFastMemo {
-    uint64_t key; // generation in high 32 bits, aligned guest PC in low 32 bits; 1 is always invalid.
+    uint64_t key; // generation in high 32 bits, aligned guest PC | EPOCH IR/PR bits in low 32 bits; 1 is the poison.
+    // Known limit: 1 also equals generation 0 (the wrap latch) at PC 0 with IR on, reachable only after 2^32 invalidations.
     uintptr_t arm;
     uintptr_t helper;
     uintptr_t bridge;

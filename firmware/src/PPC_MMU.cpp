@@ -21,6 +21,16 @@
 #include <emu68/LRUCache>
 
 #include "config.h"
+#if PI5_TRANSFER_TRACE
+#include <emu68/ppc/transfer_trace.h>
+#endif
+
+#include <emu68/ppc/fault_search.hpp>
+#if PI5_MMU_PROFILE
+#include <emu68/ppc/mmu_profile.hpp>
+static Pi5MmuProfile pi5_mmu;
+extern "C" uint32_t pi5_mmu_query(unsigned selector) { return pi5_mmu.query(selector); }
+#endif
 #include "PPC.h"
 #include "ppc_fast_indirect.h"
 #include "A64.h"
@@ -86,7 +96,12 @@ static inline uint32_t tlbSet(uint32_t ea, bool instr)
     return instr ? DTLB_SETS + (page & (ITLB_SETS - 1)) : page & (DTLB_SETS - 1);
 }
 
-#if PPC_TLB_SPARSE_INVALIDATE
+#if PPC_TLB_SPARSE_INVALIDATE == 2
+/* One bit per physical set. The bank offset is a multiple of 32 and
+   preserves the class. A stale bit is harmless until the next tlbie. */
+static constexpr unsigned TLB_CLASS_WORDS = ((DTLB_SETS + ITLB_SETS) / 32 + 63) / 64;
+static uint64_t tlb_loaded[32][TLB_CLASS_WORDS];
+#elif PPC_TLB_SPARSE_INVALIDATE
 /* One bit covers the same relative slot in both banks. Replacements can leave extra bits until tlbie. */
 static constexpr unsigned TLB_MAX_SETS = DTLB_SETS > ITLB_SETS ? DTLB_SETS : ITLB_SETS;
 static constexpr unsigned TLB_CLASS_WORDS = ((TLB_MAX_SETS / 32) * PPC_TLB_WAYS + 63) / 64;
@@ -198,6 +213,10 @@ static int translate(struct PPCState *ctx, uint32_t ea, int kind, Access *a)
         }
     }
 
+
+#if PI5_TRANSFER_TRACE
+    if (instr) xfer.itlb++; else xfer.dtlb++;
+#endif
     const uint32_t sdr1 = ctx->SDR1;
     const uint32_t hash = (vsid & 0x7ffff) ^ ((ea >> 12) & 0xffff);
     auto pteg = [sdr1](uint32_t h) {
@@ -391,7 +410,25 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
     switch (op)
     {
         case MMU_OP_TLBIE:
-#if PPC_TLB_SPARSE_INVALIDATE
+#if PI5_MMU_PROFILE
+            pi5_mmu.invalidate(tlb, DTLB_SETS, ITLB_SETS, tlbClass);
+#endif
+#if PPC_TLB_SPARSE_INVALIDATE == 2
+            for (unsigned word = 0; word < TLB_CLASS_WORDS; ++word) {
+                uint64_t &loaded = tlb_loaded[tlbClass][word];
+                for (uint64_t bits = loaded; bits; bits &= bits - 1) {
+                    const unsigned set = (word * 64 + __builtin_ctzll(bits)) * 32 + tlbClass;
+                    if (set < DTLB_SETS) {
+                        for (auto &entry : tlb[set])
+                            dropDataEntry(ctx, &entry);
+                    } else {
+                        for (auto &entry : tlb[set])
+                            dropCodeEntry(ctx, &entry);
+                    }
+                }
+                loaded = 0;
+            }
+#elif PPC_TLB_SPARSE_INVALIDATE
             for (unsigned word = 0; word < TLB_CLASS_WORDS; word++) {
                 uint64_t &loaded = tlb_loaded[tlbClass][word];
                 for (uint64_t bits = loaded; bits; bits &= bits - 1) {
@@ -442,11 +479,11 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
                     /* Another page for an address with translated code: the blocks are of the old page */
                     if (instr && e->cmp == entry.cmp && e->epn == entry.epn && ((e->rpa ^ entry.rpa) & ~0xfffu))
                         invalidateCode();
-                    /*
-                        A mapping pushed out of its way leaves translated units behind, and nothing would notice
-                        the same address coming back later with another page: its units are verified again.
-                    */
-                    if (instr && e->cmp && (e->cmp != entry.cmp || e->epn != entry.epn) &&
+                    /* An eviction or a change of PP on the same physical page can invalidate a hot
+                       block. Recheck all privilege modes and segment aliases in the class. Changes to
+                       R/C alone do not affect instruction fetch. */
+                    if (instr && e->cmp &&
+                        (e->cmp != entry.cmp || e->epn != entry.epn || ((e->rpa ^ entry.rpa) & 3u)) &&
                         ++ppc_itlb_generation[tlbClass] == 0)
                         invalidateCode();
                     if (instr)
@@ -457,7 +494,10 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
             }
 
             tlb[set][way] = entry;
-#if PPC_TLB_SPARSE_INVALIDATE
+#if PPC_TLB_SPARSE_INVALIDATE == 2
+            const unsigned slot = set / 32;
+            tlb_loaded[tlbClass][slot / 64] |= uint64_t(1) << (slot % 64);
+#elif PPC_TLB_SPARSE_INVALIDATE
             const unsigned bank = instr ? set - DTLB_SETS : set;
             const unsigned slot = (bank / 32) * PPC_TLB_WAYS + way;
             tlb_loaded[tlbClass][slot / 64] |= uint64_t(1) << (slot % 64);
@@ -547,6 +587,11 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
             break;
         }
 
+#if PPC_VIRTUAL_DEC
+        case MMU_OP_DEC:
+            Emit::writeDEC(ctx, arg);
+            break;
+#endif
         case MMU_OP_SR:
             unmapRange(ROOT_DSUP, (uint64_t)(arg & 15) << 28, (uint64_t)((arg & 15) + 1) << 28);
             unmapRange(ROOT_DUSER, (uint64_t)(arg & 15) << 28, (uint64_t)((arg & 15) + 1) << 28);
@@ -896,37 +941,8 @@ void PPCMMUInit(struct PPCState *ctx)
 
 using namespace Emu68::PPC;
 
-/*
-    Translated code keeps PPC floating point registers in v8-v19 and v27-v31, and has temporaries in v0-v7. The compiler is free to use
-    them in the handler below, so the entry point saves them.
-*/
-__asm__(
-"       .text                           \n"
-"       .globl PPCDataAbort             \n"
-"PPCDataAbort:                          \n"
-"       stp x29, x30, [sp, #-288]!      \n"
-"       stp q0, q1, [sp, #16]           \n"
-"       stp q2, q3, [sp, #48]           \n"
-"       stp q4, q5, [sp, #80]           \n"
-"       stp q6, q7, [sp, #112]          \n"
-"       stp q16, q17, [sp, #144]        \n"
-"       stp q18, q27, [sp, #176]        \n"
-"       stp q28, q29, [sp, #208]        \n"
-"       stp q30, q31, [sp, #240]        \n"
-"       str q19, [sp, #272]             \n"
-"       bl PPCDataAbortBody             \n"
-"       ldr q19, [sp, #272]             \n"
-"       ldp q0, q1, [sp, #16]           \n"
-"       ldp q2, q3, [sp, #48]           \n"
-"       ldp q4, q5, [sp, #80]           \n"
-"       ldp q6, q7, [sp, #112]          \n"
-"       ldp q16, q17, [sp, #144]        \n"
-"       ldp q18, q27, [sp, #176]        \n"
-"       ldp q28, q29, [sp, #208]        \n"
-"       ldp q30, q31, [sp, #240]        \n"
-"       ldp x29, x30, [sp], #288        \n"
-"       ret                             \n"
-);
+/* SYSHandler already saved the entire SIMD context before entering C.
+   Do not spill a second copy around PPCDataAbortBody. */
 
 /* Write watch of the remote control: effective address of the guest (0: none), and the address of the write in flight */
 extern "C" { volatile uint32_t ppc_watch_ea, ppc_watch_hit, ppc_watch_pa; }
@@ -974,6 +990,10 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
 #if PPC_PERF
     PerfTimer perf(2);
 #endif
+#if PI5_TRANSFER_TRACE
+    struct AbortTime { uint32_t t; ~AbortTime() { xfer.aborts++; xfer.abort_ticks += tr_now()-t; } } timer{tr_now()};
+#endif
+
     struct PPCState *ctx = GET_HOST_CTX();
     const uint64_t far = *far_p;
     const uint32_t ea = far;
@@ -1110,15 +1130,15 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
     {
         const uint32_t *table = &unit->ptu_ARMCode[unit->ptu_FaultTable];
 
-        for (uint32_t i=0; i < unit->ptu_FaultCount; i++, table += 4)
-        {
-            if (offset >= table[0] && offset < table[1])
-            {
-                raise(ctx, ea, a);
-                frame[18] = table[3];
-                __asm__ volatile("msr ELR_EL1, %0"::"r"(entry + 4 * table[2]));
-                return 1;
-            }
+#if PI5_MMU_PROFILE
+        pi5_mmu.fault(unit->ptu_FaultCount);
+#endif
+        table = findFaultRow<PPC_JIT_FAULT_SEARCH>(table, unit->ptu_FaultCount, offset);
+        if (table) {
+            raise(ctx, ea, a);
+            frame[18] = table[3];
+            __asm__ volatile("msr ELR_EL1, %0"::"r"(entry + 4 * table[2]));
+            return 1;
         }
     }
 

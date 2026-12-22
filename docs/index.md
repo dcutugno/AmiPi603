@@ -2,25 +2,30 @@
 
 # AmiPi603
 
-AmiPi603 runs AmigaOS 4.1 Final Edition on an Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4 or Compute Module 4. The Pi emulates a PowerPC 603e on a Blizzard PPC board; the Amiga's own chipset, Paula and drives stay in use. Graphics go out through the Pi's HDMI port (an RTG card with 2D acceleration and Warp3D on the Pi's GPU), and the SD card, USB storage and wired network of the Pi are available to AmigaOS (Wi-Fi is supported, but joining a network with the release firmware is not yet verified).
+AmiPi603 runs AmigaOS 4.1 Final Edition on an Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4, Compute Module 4 or, from 0.3.0, Raspberry Pi 5. The Pi emulates a PowerPC 603e on a Blizzard PPC board; the Amiga's own chipset, Paula and drives stay in use. Graphics go out through the Pi's HDMI port (an RTG card with 2D acceleration and Warp3D on the Pi's GPU), and the SD card, USB storage and wired network of the Pi are available to AmigaOS (Wi-Fi is supported, but joining a network with the release firmware is not yet verified).
 
-**Latest release: [0.2.7](https://github.com/itk80/AmiPi603/releases/latest)** — SDL2 windows, 8-bit screens and a more robust PowerPC. [What's new](https://github.com/itk80/AmiPi603/blob/main/CHANGELOG.md) · [Full release notes](RELEASE.md)
+**Latest release: [0.3.0](https://github.com/itk80/AmiPi603/releases/tag/v0.3.0)** — Raspberry Pi 5, and AmiPi603 Card Maker, an application that makes the SD card. [What's new](https://github.com/itk80/AmiPi603/blob/main/CHANGELOG.md) · [Full release notes](RELEASE.md)
 
 ## What you need
 
-- An Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4 or Compute Module 4.
+- An Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4, Compute Module 4 or Raspberry Pi 5 (with its active cooler).
 - Your own AmigaOS 4.1 Final Edition Classic installation media, and optionally the official Final Edition updates you own.
 - A 512 KiB Kickstart 3.x dump.
 - A microSD card for the Pi.
 
-AmigaOS, the Kickstart and the Raspberry Pi firmware are not included: the card builder takes AmigaOS and the Kickstart from your copies and fetches the Pi firmware on your computer.
+AmigaOS, the Kickstart and the Raspberry Pi firmware are not included: Card Maker takes AmigaOS and the Kickstart from your copies. It carries the unchanged Raspberry Pi and Wi-Fi chip files with their licences; the command-line builder fetches them on your computer.
 
 ## Getting started
 
-1. Download `AmiPi603-0.2.7-pal.zip` or `AmiPi603-0.2.7-ntsc.zip` from the [release page](https://github.com/itk80/AmiPi603/releases/latest). They differ only in the Paula clock of the HDMI audio copy: pick the one that matches your Amiga.
-2. Build a card image on your computer with the card builder, from your AmigaOS disc and Kickstart: see [Installation](INSTALL.md).
-3. Write the image to the microSD card with Raspberry Pi Imager or balenaEtcher, put it in the Pi and switch the Amiga on. AmigaOS starts straight into the Workbench on the HDMI screen.
-4. Later releases install themselves from AmigaOS: start **AmiPi603Update** from its icon on the Workbench.
+1. Download **AmiPi603 Card Maker**: [Windows](https://github.com/itk80/AmiPi603/releases/download/v0.3.0/AmiPi603-Card-Maker-0.3.0-windows.exe) or [macOS, Apple silicon](https://github.com/itk80/AmiPi603/releases/download/v0.3.0/AmiPi603-Card-Maker-0.3.0-macos.zip).
+2. Put your AmigaOS 4.1 FE Classic ISO, your Kickstart 3.1 A1200 ROM file and any official updates in one folder.
+3. Start Card Maker, choose that folder, PAL or NTSC and the network, choose **An image file** under *Write to* and click **Create card**.
+4. Write the image to the SD card with Raspberry Pi Imager or balenaEtcher. This is recommended over writing the card directly from Card Maker.
+5. Put the card in the Pi and switch the Amiga on. AmigaOS starts straight into the Workbench on the HDMI screen. The same card is made for a Pi 4 and a Pi 5.
+
+The applications are not signed by Apple or Microsoft, so the system asks before the first start: see [Installation](INSTALL.md#easiest-way-amipi603-card-maker), which also covers Linux, Intel Macs and the command line.
+
+Later releases install themselves from AmigaOS: start **AmiPi603Update** from its icon on the Workbench.
 
 ## What works
 
@@ -37,9 +42,13 @@ Which games and programs were tested, and how they behave: [Compatibility](COMPA
 
 ## Questions
 
-**PAL or NTSC archive?** Use the one that matches your Amiga. The two differ only in the Paula clock of the sound copy on HDMI; video works with both.
+**PAL or NTSC?** Use the one that matches your Amiga. The two differ only in the Paula clock of the sound copy on HDMI; video works with both.
 
-**Raspberry Pi 4 or Compute Module 4?** Both use the same firmware. Recent releases were tested on a Compute Module 4 board; earlier ones on a Raspberry Pi 4 Model B.
+**Raspberry Pi 4 or Compute Module 4?** Both use the same firmware. 0.3.0 was started on a Raspberry Pi 4 Model B; 0.2.6 and 0.2.7 were tested on a Compute Module 4.
+
+**Raspberry Pi 5?** From 0.3.0 the same card starts on a Pi 5 with its own kernel. Wired Ethernet only, USB storage read only (plug it in with the power off), and the Pi 5 needs its active cooler; see the [release notes](RELEASE.md).
+
+**Compute Module 5?** Not yet. Tests are planned.
 
 **An SDL2 program shows a black window.** Since 0.2.7 SoftComposite draws SDL2 windows; it is started from `S:User-Startup`. If you installed an older release by hand, run `Update-AmiPi603` or AmiPi603Update. To switch SoftComposite off, create the file `S:SoftComposite.off`.
 

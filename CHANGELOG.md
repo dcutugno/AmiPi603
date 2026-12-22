@@ -2,6 +2,13 @@
 
 The most important changes of each release. The full notes, with what was tested and what is known, are in [docs/RELEASE.md](docs/RELEASE.md).
 
+## 0.3.0
+- Raspberry Pi 5: one card for the Pi 4 and the Pi 5; network (wired), RTG 16/32/8-bit, Warp3D on V3D 7.1, SD, USB read only, PiMon, Paula copy on HDMI.
+- One firmware source tree for both Pis; the release has a Pi 5 kernel (AmiPi603-pi5.img) next to AmiPi603.img.
+- AmiPi603Update also updates the Pi 5 kernel on a card that has it.
+- AmiPi603 Card Maker: an application for Windows and macOS (Apple silicon) that makes the SD card.
+- Pi 4: no bridge unit watch in release builds, sparse TLB invalidation.
+
 ## 0.2.7
 - SDL2 windows show their picture: new SoftComposite does the compositing the RTG card lacks.
 - 8-bit (CLUT) screen modes on the RTG card; Quake's software renderer draws correctly.

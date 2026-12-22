@@ -111,7 +111,7 @@ print('PASS owner DMACONR seed semantics preserved; bounded CIA/read adapter; pr
 # Configure only the real option block in a tiny CMake project: no toolchain,
 # download, ROM build or deployment. Tests automatic sink dependency/defaults.
 cmake=(FORK/'CMakeLists.txt').read_text()
-block=cmake[cmake.index('option(ENABLE_DISASM'):cmake.index('include(ExternalProject)')]
+block=cmake[cmake.index('option(ENABLE_DISASM'):cmake.index('option(ENABLE_SWD_68K')]
 project=OUT/'cmake-options'; project.mkdir(exist_ok=True)
 (project/'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.14)\nproject(OptionCheck NONE)\n'+block+
     '\nfile(WRITE "${CMAKE_BINARY_DIR}/options.txt" "${PPC_PAULA_HDMI};${PPC_HDMI_AUDIO};${PPC_PAULA_CLOCK_HZ};${PPC_PAULA_HDMI_AUTOSTART}")\n')

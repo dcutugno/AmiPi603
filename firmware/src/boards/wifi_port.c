@@ -34,7 +34,7 @@
 
 #include "config.h"
 
-#if PPC_BOARD
+#if PPC_BOARD && !defined(BCM2712)
 
 #include <stdint.h>
 #include "support.h"

@@ -43,7 +43,16 @@
 #include "hdmi_audio_yield.h"
 #if (PPC_BOARD && PPC_V3D) || defined(V3D_HOST_TEST)
 #include "v3d_job.h"
+#if PI5_V3D
+#include "../bcm2712/v71_shaders.h"
+extern unsigned v71_revision;
+#define SUBPIXEL 64
+#define TILE_CONFIG ((3u << 8) | (3u << 11))
+#else
 #include "v3d_shaders.h"
+#define SUBPIXEL 256
+#define TILE_CONFIG 0u
+#endif
 #include "rtg3d_protocol.h"
 static uint8_t* emit(uint8_t* p, unsigned opcode, unsigned bytes, uint64_t value)
 {
@@ -139,6 +148,12 @@ void v3dJobStart(uint8_t* arena, struct V3dJob* j)
         program(arena + G_CODE + 9216, v3d_guest_replace_alpha_fs_words, sizeof(v3d_guest_replace_alpha_fs_words));
         program(arena + G_CODE + 10240, v3d_guest_decal_alpha_fs_words, sizeof(v3d_guest_decal_alpha_fs_words));
         program(arena + G_CODE + 11264, v3d_guest_blend_alpha_fs_words, sizeof(v3d_guest_blend_alpha_fs_words));
+#if PI5_QPU_GEO
+        _Static_assert(G_GEO_CS + sizeof(v71_geo_cs) <= G_GEO_VS, "CS space");
+        _Static_assert(G_GEO_VS + sizeof(v71_geo_vs) <= G_UNIFORM, "VS space");
+        program(arena + G_GEO_CS, v71_geo_cs, sizeof(v71_geo_cs));
+        program(arena + G_GEO_VS, v71_geo_vs, sizeof(v71_geo_vs));
+#endif
 
         for (unsigned i = 0; i < G_FOG_CODE_BYTES; i += 4) { v3dStoreLe32(arena + G_FOG_CODE + i, 0); }
         program(arena + G_FOG_CODE + 0, v3d_guest_color_fog_fs_words, sizeof(v3d_guest_color_fog_fs_words));
@@ -162,26 +177,30 @@ void v3dJobStart(uint8_t* arena, struct V3dJob* j)
         j->programs_ready = 1;
     }
     j->direct_address = 0;
+#if PI5_V3D && PI5_TILE_IO
+    for (unsigned i = 0; i < 9; i++) { j->coverage[i] = 0; }
+    j->depth_used = 0;
+#endif
     j->factor_used = j->fog_used = j->mt_used = j->mt_code_bytes = j->stencil_used = 0;
     for (unsigned i = 0; i < 128; i += 4) { v3dStoreLe32(arena + G_TILE + i, 0); }
     uint8_t* u = arena + G_UNIFORM;
     v3dStoreLe32(u, v3dFloatRatio(-(int)j->width, 2));
     v3dStoreLe32(u + 4, v3dFloatRatio(-(int)j->height, 2));
-    v3dStoreLe32(u + 8, 0x43800000); // 256.
+    v3dStoreLe32(u + 8, v3dFloatRatio(SUBPIXEL, 1));
     v3dStoreLe32(u + 12, v3dFloatRatio(2, j->width));
     v3dStoreLe32(u + 16, v3dFloatRatio(-2, j->height));
     v3dStoreLe32(u + 20, 0x40000000);
     v3dStoreLe32(u + 24, 0xbf800000);
     uint8_t* p = arena + G_BCL;
     p = emit(p, 119, 1, 0);
-    p = emit(p, 120, 8, 4 | ((uint64_t)(j->width - 1) << 32) | ((uint64_t)(j->height - 1) << 48));
+    p = emit(p, 120, 8, TILE_CONFIG | 4 | ((uint64_t)(j->width - 1) << 32) | ((uint64_t)(j->height - 1) << 48));
     p = emit(p, 19, 0, 0);
     p = emit(p, 92, 4, 0);
     p = emit(p, 6, 0, 0);
     p = emit(p, 104, 4, 0x3f800000);
     p = emit(p, 105, 4, 0x3f800000);
-    p = emit(p, 110, 8, (uint64_t)v3dFloatRatio(j->width * 128, 1) |
-                         ((uint64_t)v3dFloatRatio(-(int)j->height * 128, 1) << 32));
+    p = emit(p, 110, 8, (uint64_t)v3dFloatRatio(j->width * (SUBPIXEL / 2), 1) |
+                         ((uint64_t)v3dFloatRatio(-(int)j->height * (SUBPIXEL / 2), 1) << 32));
     p = emit(p, 111, 8, UINT64_C(0x3f0000003f000000));
     p = emit(p, 109, 8, UINT64_C(0x3f80000000000000));
     p = emit(p, 108, 8, (uint64_t)(j->width * 128) | ((uint64_t)(j->height * 128) << 32));
@@ -200,7 +219,12 @@ void v3dJobStart(uint8_t* arena, struct V3dJob* j)
 static void textureState(uint8_t* tex, uint8_t* sampler, struct V3dJobTexture t, const uint32_t* s)
 {
         v3dStoreLe32(tex, V3D_GUEST_VA + G_TEXTURE + t.offset);
-        bits(tex, 32, 26, ((t.width + 31) & ~31u) * ((t.height + 7) & ~7u) / 16);
+        #if PI5_V3D
+        bits(tex, 33, 24,
+#else
+        bits(tex, 32, 26,
+#endif
+            ((t.width + 31) & ~31u) * ((t.height + 7) & ~7u) / 16);
         bits(tex, 58, 14, t.width);
         bits(tex, 72, 14, t.height);
         bits(tex, 86, 14, 1);
@@ -254,9 +278,17 @@ void v3dJobDraw(uint8_t* arena, struct V3dJob* j, const uint32_t* s,
     uint32_t address = V3D_GUEST_VA + offset;
     uint8_t* record = arena + offset;
     for (unsigned i = 0; i < 256; i += 4) { v3dStoreLe32(record + i, 0); }
+#if PI5_V3D
+    // D0 added draw-index flags. The six address words retain their positions.
+    unsigned flags71 = 2u | ((2u | alpha) << 8) | (1u << 12) | (1u << 18);
+    if (v71_revision >= 10)
+        flags71 = 2u | ((2u | alpha) << 12) | (1u << 15) | (1u << 21);
+    v3dStoreLe32(record, flags71);
+#else
     record[0] = 2;
     record[1] = 0x12 | alpha;
     record[2] = 4;
+#endif
     record[3] = (dual ? 9 : textured ? 6 : 4) + factor;
     if (factor) { j->factor_used = 1; }
     record[4] = record[5] = 1;
@@ -269,8 +301,18 @@ void v3dJobDraw(uint8_t* arena, struct V3dJob* j, const uint32_t* s,
     v3dStoreLe32(record + 24, V3D_GUEST_VA + G_UNIFORM);
     v3dStoreLe32(record + 28, (V3D_GUEST_VA + G_CODE) | 7);
     v3dStoreLe32(record + 32, V3D_GUEST_VA + G_UNIFORM);
+#if PI5_V3D
+    record[5] = record[7] = 0; // shared VPM input/output
+    // The VC VII record is 32 bytes and omits the default-attribute pointer.
+    for (unsigned i = 8; i < 32; ++i) record[i] = record[i+4];
+    if (multi) record[8] &= ~1u;
+    if (factor || dual) record[16] &= ~1u;
+    const unsigned attributes = 32;
+#else
+    const unsigned attributes = 36;
+#endif
     for (unsigned a = 0; a < (dual || factor ? 4u : 3u); a++) {
-        uint8_t* p = record + 36 + a * 16;
+        uint8_t* p = record + attributes + a * 16;
         v3dStoreLe32(p, V3D_GUEST_VA + (factor ? G_FACTOR_VERTEX : dual ? G_MT_VERTEX : G_VERTEX) + (a == 3 ? 40 : a * 16));
         // Vec size is component count & 3 (0 means four), not four minus count.
         // UV1/Q1 must fetch all three floats; scalar fetch replaces V1/Q1 with defaults.
@@ -343,6 +385,9 @@ void v3dJobDraw(uint8_t* arena, struct V3dJob* j, const uint32_t* s,
     p = emit(p, 107, 8, x | ((uint64_t)y << 16) | ((uint64_t)w << 32) | ((uint64_t)h << 48));
     unsigned flags = s[RTG3D_S_FLAGS];
     unsigned depth = (flags & RTG3D_DEPTH_TEST) ? s[RTG3D_S_DEPTH_FUNC] : RTG3D_ALWAYS;
+#if PI5_V3D && PI5_TILE_IO
+    j->depth_used |= flags & (RTG3D_DEPTH_TEST | RTG3D_DEPTH_WRITE);
+#endif
     p = emit(p, 96, 3, 3 | (depth << 12) | (!!(flags & RTG3D_DEPTH_WRITE) << 15) |
                       (!!(flags & RTG3D_BLEND_ENABLE) << 19) | (j->stencil[0] << 18));
     if (j->stencil[0]) {
@@ -380,17 +425,32 @@ static uint8_t* imagePacket(uint8_t* p, unsigned opcode, unsigned buffer,
     return p + 4;
 }
 
+static uint8_t* clearTile(uint8_t* p)
+{
+#if PI5_V3D
+    return emit(p, 25, 0, 0);
+#else
+    return emit(p, 25, 1, 3);
+#endif
+}
+
 void v3dJobFinish(uint8_t* arena, struct V3dJob* j)
 {
     arena[G_BCL + j->bcl_bytes++] = 4;
     unsigned format = j->color_format == RTG3D_BGRA8 ? 27 : 7;
     unsigned depth_pitch = ((j->width + 63) & ~63u) * 4;
+    unsigned use_depth = !j->color_only;
+#if PI5_V3D && PI5_TILE_IO
+    // A target change schedules a full depth initialization even on a colour draw.
+    j->z_skipped = use_depth && j->draws && !(j->clear & 2) && !j->depth_used && !j->stencil_used;
+    if (j->z_skipped) { use_depth = 0; }
+#endif
     uint8_t* p = arena + G_TILE;
     p = emit(p, 125, 0, 0);
     if (!(j->clear & 1)) {
-        p = imagePacket(p, 30, 0, format, j->pitch, j->direct_address ? j->direct_address : V3D_GUEST_VA + G_COLOR);
+        p = imagePacket(p, 30, 0, format, j->pitch, j->raster_source ? j->raster_source : j->direct_address ? j->direct_address : V3D_GUEST_VA + G_COLOR);
     }
-    if (!(j->clear & 2)) {
+    if (use_depth && !(j->clear & 2)) {
         p = imagePacket(p, 30, 9, 40, depth_pitch, V3D_GUEST_VA + G_DEPTH);
     }
     if (j->stencil_used) { p = imagePacket(p, 30, 10, 44, depth_pitch / 4, V3D_GUEST_VA + G_STENCIL); }
@@ -400,13 +460,21 @@ void v3dJobFinish(uint8_t* arena, struct V3dJob* j)
         p = emit(p, 21, 1, 0);
     }
     p = imagePacket(p, 29, 0, format, j->pitch, j->direct_address ? j->direct_address : V3D_GUEST_VA + G_COLOR);
-    p = imagePacket(p, 29, 9, 40, depth_pitch, V3D_GUEST_VA + G_DEPTH);
+    if (use_depth) { p = imagePacket(p, 29, 9, 40, depth_pitch, V3D_GUEST_VA + G_DEPTH); }
     if (j->stencil_used) { p = imagePacket(p, 29, 10, 44, depth_pitch / 4, V3D_GUEST_VA + G_STENCIL); }
-    p = emit(p, 25, 1, 3);
+    p = clearTile(p);
     p = emit(p, 27, 0, 0);
     p = emit(p, 18, 0, 0);
     j->tile_bytes = p - arena - G_TILE;
     p = arena + G_RCL;
+#if PI5_V3D
+    unsigned color = (j->color & 0xff00ff00) | ((j->color & 255) << 16) | ((j->color >> 16) & 255);
+    p = emit(p, 121, 8, ((uint64_t)j->width << 8) | ((uint64_t)j->height << 24) |
+                         (UINT64_C(1) << 46) | (UINT64_C(3) << 52) | (UINT64_C(3) << 55));
+    // Internal RGBA8, 64x64 tiles. Stride in 128-bit units for two rows, minus one.
+    p = emit(p, 121, 8, 2 | (31u << 18) | (8u << 27) | ((uint64_t)color << 32));
+    p = emit(p, 121, 8, 1 | ((uint64_t)j->depth << 16));
+#else
     p = emit(p, 121, 8, ((uint64_t)j->width << 8) | ((uint64_t)j->height << 24) |
                          (UINT64_C(1) << 46)); // Z32F; early-Z disabled.
     // Clear color is internal RGBA byte order even when raster memory is BGRA.
@@ -414,6 +482,7 @@ void v3dJobFinish(uint8_t* arena, struct V3dJob* j)
     p = emit(p, 121, 8, 3 | ((uint64_t)color << 8));
     p = emit(p, 121, 8, 1 | (UINT64_C(2) << 6));
     p = emit(p, 121, 8, 2 | ((uint64_t)j->depth << 16));
+#endif
     p = emit(p, 126, 1, j->draws ? 5 : 4);
     if (j->draws) {
         p = emit(p, 123, 4, V3D_GUEST_VA + G_POOL);
@@ -426,14 +495,29 @@ void v3dJobFinish(uint8_t* arena, struct V3dJob* j)
         p = emit(p, 124, 3, 0);
         p = emit(p, 26, 0, 0);
         p = imagePacket(p, 29, 8, 0, 0, 0);
-        if (!i) { p = emit(p, 25, 1, 3); }
+        if (!i) { p = clearTile(p); }
         p = emit(p, 27, 0, 0);
     }
     p = emit(p, 19, 0, 0);
     p = emit(p, 20, 8, (uint64_t)(V3D_GUEST_VA + G_TILE) |
                        ((uint64_t)(V3D_GUEST_VA + G_TILE + j->tile_bytes) << 32));
+#if PI5_V3D && PI5_TILE_IO
+    j->groups_total = sx * sy;
+    j->groups_sent = 0;
+    unsigned covered = 0;
+    if (!j->clear && !j->color_only && !j->direct_address && !j->stencil_used &&
+        j->draws && sy <= 9 && sx <= 16) {
+        for (unsigned y = 0; y < sy; y++) { covered |= j->coverage[y] & ((1u << sx) - 1); }
+    }
+#endif
     for (unsigned y = 0; y < sy; y++) {
-        for (unsigned x = 0; x < sx; x++) { p = emit(p, 23, 2, x | (y << 8)); }
+        for (unsigned x = 0; x < sx; x++) {
+#if PI5_V3D && PI5_TILE_IO
+            if (covered && !(j->coverage[y] & (1u << x))) { continue; }
+            j->groups_sent++;
+#endif
+            p = emit(p, 23, 2, x | (y << 8));
+        }
     }
     p = emit(p, 13, 0, 0);
     j->rcl_bytes = p - arena - G_RCL;

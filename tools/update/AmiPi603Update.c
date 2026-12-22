@@ -591,6 +591,15 @@ static int update_firmware(const char *dir, const char *tag)
         ok = replace(BOOT "AmiPi603.img", img, img_n);
         if (ok) { say("Writing overlays/emu68.dtbo ...", NULL); ok = replace(BOOT "overlays/emu68.dtbo", dtbo, dtbo_n); }
         if (ok) { say("Writing rom-bppc.bin (Kickstart and Wi-Fi files kept) ...", NULL); ok = replace(BOOT "rom-bppc.bin", fresh, rom_n); }
+        /* One card for the Pi 4 and the Pi 5 (0.3.0 on): the Pi 5 kernel too, when the card and the release have it */
+        path[0] = 0; add(add(path, sizeof path, dir), sizeof path, "/AmiPi603-pi5.img");
+        if (ok && exists(path) && exists(BOOT "AmiPi603-pi5.img")) {
+            size_t pi5_n = 0;
+            uint8_t *pi5 = load(path, &pi5_n);
+            say("Writing AmiPi603-pi5.img ...", NULL);
+            ok = pi5 && replace(BOOT "AmiPi603-pi5.img", pi5, pi5_n);
+            IExec->FreeVec(IExec, pi5);
+        }
         if (ok) ok = save(BOOT "AmiPi603.ver", (const uint8_t *)tag, str_len(tag));
         IDOS->FlushVolume(IDOS, BOOT);
     }

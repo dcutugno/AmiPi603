@@ -169,6 +169,17 @@ static int command(struct UsbHost* h, unsigned type, unsigned slot, unsigned ep,
     if (!r && (result >> 24) != 1) { return fatal(h, USB_PROTOCOL); }
     return r;
 }
+#if PI5_USB
+/* Exercise both ring cycle bits without addressing a device. */
+int usbHostCheckRings(struct UsbHost* h)
+{
+    for (unsigned i=0; i<2*USB_RING_TRBS+1; ++i) {
+        int rc=command(h,23,0,0,0,NULL); /* xHCI No Op Command */
+        if (rc) return rc;
+    }
+    return USB_OK;
+}
+#endif
 int usbHostInit(struct UsbHost* h, const struct UsbPlatform* io)
 {
     if (!h || !io || !io->read || !io->write || !io->dma || !io->publish || !io->acquire ||
@@ -698,6 +709,15 @@ int usbHostPoll(struct UsbHost* h)
     }
     for (unsigned i = 0; i < h->ports; i++) {
         struct UsbDevice* d=&h->device[i];struct UsbPortState* ps=&h->port_state[i];
+#if PI5_USB
+        /* The RP1 worker polls. Reconcile the connection even if the change
+           event was lost or coalesced. Read only until a transition exists. */
+        if (!(h->dirty & (1u << i))) {
+            uint32_t status = rd(h,h->op+0x400+16*i);
+            if ((status & 1) != ps->present || (status & (1u << 17)))
+                h->dirty |= 1u << i;
+        }
+#endif
         if(!(h->dirty&(1u<<i)) && !retryDue(h,ps))continue;
         h->dirty&=~(1u<<i);
         uint32_t p=rd(h,h->op+0x400+16*i);
@@ -719,7 +739,13 @@ int usbHostPoll(struct UsbHost* h)
             else failed(h,i,r);
             if(h->failed)return r;
             int cleanup=discard(h,d);if(cleanup) {ps->state=USB_ENUM_FAILED;return cleanup;}
-        } else ps->state=USB_ENUM_READY;
+        } else {
+            ps->state=USB_ENUM_READY;
+#if PI5_USB
+            /* The previous failed attachment must not poison a healthy one. */
+            ps->reason=0;
+#endif
+        }
     }
     for(unsigned i=0;i<h->ports;i++) if(h->device[i].hub_ports && h->port_state[i].state==USB_ENUM_READY) {
         int r=pollHub(h,i);

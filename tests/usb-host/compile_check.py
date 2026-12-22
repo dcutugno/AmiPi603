@@ -70,7 +70,7 @@ print('PASS BE AArch64: USB Pi adapter/call sites with V3D+HDMI DMA+Paula+512MiB
 print('PASS BE AArch64: complete rc.c, support_rpi.c, start.c ON/OFF (existing Clang RegLock workaround)')
 # Exercise the real CMake option block without fetching firmware or needing GCC.
 cmake=(fork/'CMakeLists.txt').read_text()
-block=cmake[cmake.index('option(ENABLE_DISASM'):cmake.index('include(ExternalProject)')]
+block=cmake[cmake.index('option(ENABLE_DISASM'):cmake.index('option(ENABLE_SWD_68K')]
 project=out/'options'; project.mkdir()
 (project/'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.14)\nproject(USBOptions NONE)\n'+block+
     '\nfile(WRITE "${CMAKE_BINARY_DIR}/usb.txt" "${PPC_USB}")\n')

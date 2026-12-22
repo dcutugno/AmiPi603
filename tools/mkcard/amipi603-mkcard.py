@@ -195,6 +195,9 @@ def install(system, artifacts, disc):
     return find(system, 'L/FastFileSystem')
 
 
+PI5_KERNEL = 'AmiPi603-pi5.img'   # optional release artifact: with it the card also starts on a Pi 5
+
+
 def boot_tree(args, target, files):
     (target / 'overlays').mkdir()
     for name, data in files.items():
@@ -219,7 +222,43 @@ def boot_tree(args, target, files):
     if args.network == 'ethernet':
         options.append('ethernet')
     options += ['ppc_enable', 'blizzard_ppc', 'int2_gate', 'ppc_tb_mul=12']
-    config = """# AmiPi603 for Raspberry Pi 4 in a PiStorm32-lite (Amiga 1200)
+    if (args.artifacts / PI5_KERNEL).is_file():
+        # One card for both: the Pi firmware reads [pi4] or [pi5] by itself, then [all].
+        shutil.copyfile(args.artifacts / PI5_KERNEL, target / PI5_KERNEL)
+        (target / 'cmdline-pi5.txt').write_text('buptest=0\n', encoding='ascii', newline='\n')
+        config = """# AmiPi603 for an Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4, CM4 or Pi 5
+# The Pi firmware takes the section of the Pi it runs on.
+[pi4]
+kernel=AmiPi603.img
+gpu_mem=32
+enable_uart=1
+dtoverlay=disable-bt
+
+[pi5]
+kernel=AmiPi603-pi5.img
+cmdline=cmdline-pi5.txt
+# The Pi 5 boot loader would otherwise look for a Pi 5 Linux and refuse this card
+os_check=0
+framebuffer_depth=32
+framebuffer_ignore_alpha=1
+framebuffer_width=1920
+framebuffer_height=1080
+total_mem=2048
+dtparam=pciex1
+
+[all]
+initramfs rom-bppc.bin
+arm_64bit=1
+disable_splash=1
+avoid_warnings=1
+dtoverlay=""" + ','.join(options) + """
+# Wi-Fi instead of wired Ethernet: remove 'ethernet' above and add on separate lines
+#   dtparam=wifi_ssid=<your network name>
+#   dtparam=wifi_psk=<its passphrase>
+# Treat this card as sensitive when credentials are present. Do not share it.
+"""
+    else:
+        config = """# AmiPi603 for Raspberry Pi 4 in a PiStorm32-lite (Amiga 1200)
 kernel=AmiPi603.img
 initramfs rom-bppc.bin
 arm_64bit=1
@@ -235,6 +274,10 @@ dtoverlay=""" + ','.join(options) + """
 # Treat this card as sensitive when credentials are present. Do not share it.
 # The Paula copy on HDMI starts by itself with the release firmware (built with PPC_PAULA_HDMI_AUTOSTART=ON).
 """
+    wifi = getattr(args, 'wifi', None)
+    if wifi:
+        # From the card wizard only (never the command line): written to this card and nowhere else
+        config += 'dtparam=wifi_ssid=%s\ndtparam=wifi_psk=%s\n' % wifi
     (target / 'config.txt').write_text(config, encoding='ascii', newline='\n')
 
 
@@ -245,8 +288,13 @@ def fat_image(path, source):
     fat = PyFat()
     fat.mkfs(str(path), fat_type=PyFat.FAT_TYPE_FAT32, size=BOOT_SECTORS * 512, label='AMIPI603')
     fat.close()
+    # pyfatfs gives the plain short name to the first file that asks for it. The Pi 4 firmware finds a name that fits
+    # 8.3 by its short name, so those files go first: AmiPi603-pi5.img must not become AMIPI603.IMG.
+    def order(p):
+        stem, _, ext = p.name.partition('.')
+        return len(stem) > 8 or len(ext) > 3 or '.' in ext, p
     with PyFatFS(str(path)) as fs:
-        for p in sorted(source.rglob('*')):
+        for p in sorted(source.rglob('*'), key=order):
             rel = p.relative_to(source).as_posix()
             if p.is_dir():
                 fs.makedirs(rel, recreate=True)
@@ -340,7 +388,16 @@ def build(args):
     print('Write this image with Raspberry Pi Imager or balenaEtcher. It contains your licensed OS and ROM.')
 
 
-def main(argv=None):
+def check_wifi(ssid, psk):
+    """config.txt keeps one value per line and splits overlay parameters at commas."""
+    for name, value in (('network name', ssid), ('password', psk)):
+        if not value or value != value.strip() or ',' in value or not all(32 <= ord(c) < 127 for c in value):
+            raise ValueError('Wi-Fi %s: use plain ASCII without commas or leading/trailing spaces' % name)
+    if not 8 <= len(psk) <= 63:
+        raise ValueError('Wi-Fi password: 8 to 63 characters')
+
+
+def main(argv=None, wifi=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('iso', 'kickstart', 'artifacts', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
@@ -360,6 +417,9 @@ def main(argv=None):
             setattr(args, name, host_path(getattr(args, name)))
     if args.offline and args.firmware_dir is None:
         parser.error('--offline requires --firmware-dir')
+    if wifi:
+        check_wifi(*wifi)
+        args.network, args.wifi = 'wifi', wifi
     try:
         build(args)
     except (OSError, ValueError, ImportError, struct.error, tarfile.TarError) as error:

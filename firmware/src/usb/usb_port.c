@@ -8,22 +8,36 @@ void usbPortInit(struct UsbPort* p,struct UsbStorage* s,void* (*map)(uint32_t,in
     lock(p);p->storage=s;p->translate=map;p->read_only=ro || PPC_USB_READ_ONLY;
     p->epoch++;p->ready=1;unlock(p);
 }
-void usbPortPublish(struct UsbPort* p) {
-    if(!p->ready)return;
-    lock(p);
+static void publishController(struct UsbPort* p,struct UsbStorage* storage) {
     for(unsigned port=0;port<USB_PORTS;port++)for(unsigned lun=0;lun<USB_LUNS;lun++) {
-        struct UsbLun* m=&p->storage->lun[port][lun];
+        struct UsbLun* m=&storage->lun[port][lun];
         unsigned n;
-        for(n=0;n<p->next_unit;n++)if(p->unit[n].port==port && p->unit[n].lun==lun)break;
+        for(n=0;n<p->next_unit;n++) {
+#if PI5_USB
+            if(p->unit[n].owner!=storage)continue;
+#endif
+            if(p->unit[n].port==port && p->unit[n].lun==lun)break;
+        }
         if(n==p->next_unit) {
-            struct UsbHost* host=p->storage->host;
+            struct UsbHost* host=storage->host;
             if(!host || !host->device[port].configured || lun>host->device[port].max_lun)continue;
             /* An empty card-reader LUN still owns a stable unit number. */
+#if PI5_USB
+            p->unit[n].owner=storage;
+#endif
             p->unit[n].port=port;p->unit[n].lun=lun;p->unit[n].bound=1;p->next_unit++;p->global_change++;
         }
         if(p->unit[n].media.change!=m->change || p->unit[n].media.present!=m->present)p->global_change++;
         p->unit[n].media=*m;
     }
+}
+void usbPortPublish(struct UsbPort* p) {
+    if(!p->ready)return;
+    lock(p);
+    publishController(p,p->storage);
+#if PI5_USB
+    if(p->second)publishController(p,p->second);
+#endif
     unlock(p);
 }
 static unsigned result(int r,struct UsbLun* m) {
@@ -38,14 +52,19 @@ void usbPortStep(struct UsbPort* p) {
     if(!p->ready || p->state!=UP_QUEUED) {unlock(p);return;}
     p->state=UP_RUNNING;
     struct UsbPortUnit* u=&p->unit[p->batch.unit];
-    struct UsbLun* m=&p->storage->lun[u->port][u->lun];
+#if PI5_USB
+    struct UsbStorage* storage=u->owner;
+#else
+    struct UsbStorage* storage=p->storage;
+#endif
+    struct UsbLun* m=&storage->lun[u->port][u->lun];
     unsigned epoch=p->batch.epoch,done=0,rc=UP_ABSENT;
     unlock(p);
     if(m->present && m->change==p->batch.change) {
         if(p->batch.command==UP_SYNC && p->read_only)rc=UP_OK;
-        else if(p->batch.command==UP_SYNC)rc=result(usbStorageSync(p->storage,u->port,u->lun),m);
+        else if(p->batch.command==UP_SYNC)rc=result(usbStorageSync(storage,u->port,u->lun),m);
         else if(p->batch.command==UP_WRITE && (p->read_only || m->write_protected))rc=UP_PROTECTED;
-        else rc=result(usbStorageReadWrite(p->storage,u->port,u->lun,p->batch.lba,p->data,
+        else rc=result(usbStorageReadWrite(storage,u->port,u->lun,p->batch.lba,p->data,
                          p->batch.count,p->batch.command==UP_WRITE,&done),m);
     }
     lock(p);

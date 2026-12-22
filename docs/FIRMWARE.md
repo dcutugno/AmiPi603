@@ -2,7 +2,7 @@
 
 ## Pinned downloads
 
-AmiPi603 archives contain neither Raspberry Pi boot firmware nor Cypress Wi-Fi firmware. The card builder downloads each file on the user's machine from its official repository at a fixed revision and checks its SHA-256 (`tools/mkcard/firmware-pins.json`). The pinned files are byte-identical to the ones the reference A1200 runs with; the boot files come from two revisions because that is the combination that was tested.
+The AmiPi603 firmware archives contain neither Raspberry Pi boot firmware nor Cypress Wi-Fi firmware. AmiPi603 Card Maker carries the files below, unmodified and with their licence files, as its licences permit; the command-line card builder downloads each file on the user's machine from its official repository at a fixed revision and checks its SHA-256 (`tools/mkcard/firmware-pins.json`). The pinned files are byte-identical to the ones the reference A1200 runs with; the boot files come from two revisions because that is the combination that was tested.
 
 | File | Repository | Revision | Path | SHA-256 |
 |---|---|---|---|---|

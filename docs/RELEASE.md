@@ -1,5 +1,18 @@
 # Release notes
 
+## 0.3.0 — Raspberry Pi 5 and Card Maker (preview)
+
+- **New: Raspberry Pi 5.** The release has two kernels: `AmiPi603.img` for the Pi 4 and Compute Module 4, `AmiPi603-pi5.img` for the Pi 5. Card Maker writes both and a `config.txt` with `[pi4]` and `[pi5]` sections, so one card starts on either Pi. The Pi 5 boots from the SD card with `os_check=0` and uses its own device trees, fetched and checked like the Pi 4 files.
+- **New: AmiPi603 Card Maker,** an application that makes the SD card, for Windows and for macOS on Apple silicon. Choose the folder with your AmigaOS 4.1 FE Classic ISO, Kickstart 3.1 A1200 ROM and optional updates, and click *Create card*: it builds the system and saves an image file or writes the card. Everything else it needs is inside. **Recommended:** let Card Maker save an image file (*Write to*: *An image file*) and write that image to the card with Raspberry Pi Imager or balenaEtcher, rather than writing the card directly from Card Maker. The applications are not signed by Apple or Microsoft; [INSTALL.md](INSTALL.md#easiest-way-amipi603-card-maker) shows how to start them the first time.
+- **On the Pi 5:** wired Ethernet (RP1), the RTG card with 16, 32 and 8-bit screens on a 1920x1080 HDMI output, Warp3D on the V3D 7.1 GPU, the SD card, USB storage read only, PiMon and AmiPi603Update through the same monitor port as on the Pi 4, and the Paula copy on HDMI with the PAL or NTSC clock of the build.
+- **Limits on the Pi 5:** no Wi-Fi; USB storage is read only, plug it in with the power off; the SD card runs at 25 MHz; no AHI driver; network packets are picked up at the vertical blank (no interrupt); the Pi 5 needs its active cooler.
+- **AmiPi603Update** also writes `AmiPi603-pi5.img` when the card and the release have it. A card made before 0.3.0 has no Pi 5 kernel: make a new card for a Pi 5.
+- **Pi 4:** release builds drop the bridge unit watch (2–4 % faster calls in `ppcbench`) and invalidate the software TLB sparsely (`tlbie` 8.5–10.7 µs → 1.9–3.2 µs; no errors in an 8-minute memory test).
+- One source tree builds both kernels. See [PROVENANCE.md](PROVENANCE.md) for the Pi 5 FPGA image.
+- **Known:** a Raspberry Pi 5 sometimes does not start AmigaOS at the first power-on. Switch the Amiga off, wait ten seconds and switch it on again; if it keeps happening, check that the Pi 5 sits firmly in the PiStorm.
+- **Tested** on an Amiga 1200 (PAL build): Raspberry Pi 5 (2 GB) with the release kernel started over the network: Workbench, wired network, 8-bit screens, Quake with sound on HDMI, PiMon. The same SD card, built by Card Maker, also started AmigaOS on that Raspberry Pi 5 and on a Raspberry Pi 4 Model B. Raspberry Pi 4 Model B over the network: Workbench, PiMon and AmiPi603Update's check; `ppcbench` no slower than 0.2.7.
+- **Not yet tested** with this release: the Compute Module 4, the NTSC build, a card written by Card Maker on Windows. The Compute Module 5 is not supported yet; tests are planned.
+
 ## 0.2.7 — SDL2 windows, 8-bit screens and a more robust PowerPC (preview)
 
 - **New: SoftComposite.** Programs that draw with SDL2's default renderer (compositing) showed a black or grey window: the RTG card has no compositing hardware, and AmigaOS has no software path for the triangle mode SDL2 uses. SoftComposite does that compositing on the CPU. Heart of Darkness, Death Rally and the Blues Brothers / Prehistorik 2 engine now show their picture. It is installed in `LIBS:Picasso96/` and started from `S:User-Startup`; create `S:SoftComposite.off` to switch it off.

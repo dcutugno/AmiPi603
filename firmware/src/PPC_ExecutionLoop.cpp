@@ -24,13 +24,17 @@
 #include "disasm.h"
 #include "DuffCopy.h"
 #include "config.h"
+#if PI5_TRANSFER_TRACE
+#include <emu68/ppc/transfer_trace.h>
+#endif
+
 #include "support.h"
 #include "tlsf.h"
 #include "spinlock.h"
 #include "doorbell.h"
 #include "cache.h"
 #include "mmu.h"
-#if PPC_FAST_INDIRECT_ACTIVE && PPC_BRIDGE
+#if (PPC_FAST_INDIRECT_ACTIVE || PPC_BRIDGE_INLINE) && PPC_BRIDGE
 #include "ppc_bridge.h"
 #endif
 
@@ -60,9 +64,13 @@ static inline void countFastIndirect(unsigned index)
 
 LRUCache __used__ cache __attribute__((aligned(64)));
 
+#if !PPC_SYSTEM_MODE
+/* Upstream WarpUp-style PowerPC ROM, mapped at 0xfff00000 only without system mode. AmiPi603 runs in system mode:
+   its PowerPC starts from the Blizzard PPC flash (our minirom in rom-bppc.bin), so neither is linked there. */
 __attribute__((aligned(4096))) uint8_t ppc_tmp_stack[65536];
 __attribute__((aligned(4096))) 
-#include "ppc_rom.h"
+#include "boards/ppc_rom.h"
+#endif
 
 #if PPC_WATCHDOG
 extern "C" void RCWatchToMemory(void);     /* three cache operations, no SIMD */
@@ -363,6 +371,7 @@ static void initializeFastIndirect()
     address(4, fastBridgeSeenEvent());
     emit({ldr_offset(4, 2, 0), cmp_reg(1, 2, LSL, 0)});
     fail(b_cc(A64_CC_NE, 0), PPC_FI_EVENT);
+#if PPC_BRIDGE_WATCH
     emit({ldr_offset(3, 1, BR_WATCH * 4)});
 #if PPC_BRIDGE_ORDERED
     emit({dmb_ish()});
@@ -370,6 +379,7 @@ static void initializeFastIndirect()
     emit({str_offset(10, 1, __builtin_offsetof(PPCFastMemo, watch)),
           rev(1, 1), sub_reg(1, REG_PC, 1, LSL, 0), cmp_immed(1, 512)});
     fail(b_cc(A64_CC_CC, 0), PPC_FI_WATCH); // Same unsigned subtraction/range test as PPCBridgeWatchAt().
+#endif
 #endif
 #if PPC_FAST_INDIRECT_STATS
     count(PPC_FI_MEMO_MISSES);
@@ -416,7 +426,7 @@ static void initializeFastIndirect()
     // Publish only after ALL service and target checks. Retain the exact bridge values tested above, not re-reads.
     emit({str64_offset(10, 7, __builtin_offsetof(PPCFastMemo, arm)),
           ldr_offset(0, 4, __builtin_offsetof(PPCState, fast_generation)), cbz(4, 3),
-          orr64_reg(1, REG_PC, 4, LSL, 32), str64_offset(10, 1, __builtin_offsetof(PPCFastMemo, key))});
+          orr64_reg(1, 5, 4, LSL, 32), str64_offset(10, 1, __builtin_offsetof(PPCFastMemo, key))});  // w5: PC | IR/PR
     // LRU replacement bookkeeping is deliberately left to C; it affects hit rate, not validity.
 #if PPC_FAST_INDIRECT_STATS
     count(PPC_FI_TRANSFERS);
@@ -518,6 +528,20 @@ struct PPCModeRecord { uint32_t pc, msr, old, srr0, srr1; } ppc_mode_ring[8];
 uint32_t ppc_mode_count;
 #endif
 
+#if PPC_BRIDGE_INLINE
+// Use the same live control page as the generated loop poll. No event
+// acknowledgement here. Re-read after the watch path, which can block.
+static inline uint32_t bridgeRaw(const PPCState *ctx, unsigned word)
+{
+    const volatile uint32_t *p = ctx->bridge_seq + (word - BR_EVENT_SEQ);
+#if PPC_BRIDGE_ORDERED
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#else
+    return *p;
+#endif
+}
+#endif
+
 void PPCMainLoop()
 {
     uint32_t LastPC;
@@ -580,15 +604,25 @@ void PPCMainLoop()
             }
         }
 
+#if PPC_BRIDGE_WATCH
+#if PPC_BRIDGE_INLINE
+        if (unlikely(PC - LE32(bridgeRaw(ctx, BR_WATCH)) < 512u)) {
+#else
         if (unlikely(PPCBridgeWatchAt(PC))) {
+#endif
             countFastIndirect(PPC_FI_C_WATCH);
             saveContext(ctx);
             PPCBridgeWatch(ctx, PC);
             loadContext(ctx);
         }
+#endif
 
         /* Commands of the emulator on the other side of the test bench: map change, pause, reset, interrupt line */
+#if PPC_BRIDGE_INLINE
+        if (unlikely(bridgeRaw(ctx, BR_EVENT_SEQ) != ctx->bridge_seen_raw)) {
+#else
         if (unlikely(PPCBridgeEventPending())) {
+#endif
             saveContext(ctx);
             PPCBridgeEvents(ctx);
             loadContext(ctx);
@@ -596,6 +630,10 @@ void PPCMainLoop()
         }
 #endif
 
+
+#if PI5_TRANSFER_TRACE
+        if (xfer.step && !(++xfer.turns & 127)) tr_sample(&xfer, tr_now(), PC);
+#endif
 #if PPC_PERF
         /* every 16384th turn leaves its address for the remote console (command H): where the guest spends its turns */
         { extern uint32_t ppc_perf[12]; if (!(++ppc_perf[11] & 0x3fff)) ppc_pc_ring[(ppc_perf[11] >> 14) & 127] = PC; }
@@ -621,6 +659,9 @@ void PPCMainLoop()
             if (ctx->INT.MMU) {
                 uint8_t op = ctx->INT.MMU;
                 ctx->INT.MMU = 0;
+#if PPC_IRQ_SPANS
+                const uint64_t mmuStart = ppcSpanStart();
+#endif
                 saveContext(ctx);
 #if PPC_PERF
                 {
@@ -642,10 +683,24 @@ void PPCMainLoop()
 #else
                 PPCMMUOp(ctx, op);
 #endif
+#if PPC_IRQ_SPANS
+                ppcSpanEnd(mmuStart, PPC_SPAN_MMU, op);
+#endif
                 loadContext(ctx);
                 LastPC = 0xffffffff;
             }
 
+#if PPC_IRQ_TIMING
+            // Capture only the first deferral. No clock read for a held level
+            // already taken or for an immediately deliverable request.
+            const uint32_t blocked = ((ctx->MSR & MSR_EE) ? 0u : (uint32_t)PPC_IRQ_MASKED)
+                                   | (ctx->INT.FAULT ? (uint32_t)PPC_IRQ_FAULT : 0u);
+            if (ctx->INT.EXT && ppc_ext_observed != ppc_ext_taken)
+                ppcIrqDefer(&ppc_irq_ext, ppc_ext_observed, PC, blocked);
+            if (ctx->INT.DEC)
+                ppcIrqDefer(&ppc_irq_dec, ppc_dec_due, PC,
+                            blocked | (ctx->INT.EXT ? (uint32_t)PPC_IRQ_EXTERNAL : 0u));
+#endif
             /* Memory exception of the instruction at PC. Synchronous, so it goes before the interrupts */
             if (ctx->INT.FAULT) {
                 ctx->INT.FAULT = 0;
@@ -665,6 +720,13 @@ void PPCMainLoop()
             if (ctx->INT.EXT) {
                 if (ctx->MSR & MSR_EE) {
                     vector = 0x500;
+#if PPC_IRQ_TIMING
+                    // A held line can re-enter after rfi. Count only its first delivery.
+                    if (ppc_ext_observed && ppc_ext_observed != ppc_ext_taken) {
+                        ppc_ext_taken = ppc_ext_observed;
+                        ppcIrqSample(&ppc_irq_ext, ppc_ext_taken, PC);
+                    }
+#endif
                 }
 #if PPC_IRQ_LAT
                 // No C call here. 54 ticks per microsecond on the Pi 4.
@@ -683,6 +745,9 @@ void PPCMainLoop()
             }
             else if (ctx->INT.DEC) {
                 if (ctx->MSR & MSR_EE) {
+#if PPC_IRQ_TIMING
+                    ppcIrqSample(&ppc_irq_dec, ppc_dec_due, PC);
+#endif
                     ctx->INT.DEC = 0;
                     vector = 0x900;
                 }
@@ -751,9 +816,9 @@ void PPCMainLoop()
         /* MSR changed (mtmsr, rfi, exception): address space, IR bit of the epoch, shadow registers */
         if (unlikely((ctx->MSR ^ ctx->MSR_APPLIED) & (MSR_IR | MSR_DR | MSR_PR | MSR_TGPR)))
         {
-#if PPC_FAST_INDIRECT_ACTIVE
-            invalidateFastMemos(ctx, PPC_FI_GEN_MODE);
-#endif
+            /* Fast memos stay valid (#19): their key carries the IR/PR bits of EPOCH, like the LRU key, so a unit
+               shared by supervisor and user mode does not reuse a target certified in the other one. DR and TGPR do
+               not change translated code. */
             /* No C calls here: r0..r3 live in ARM registers, the PPC FP registers in vector registers */
             if ((ctx->MSR ^ ctx->MSR_APPLIED) & MSR_TGPR)
             {
@@ -819,10 +884,16 @@ void PPCMainLoop()
 #endif
 
             uint32_t copyPC = getCTX()->PC;
+#if PPC_IRQ_SPANS
+            const uint64_t jitStart = ppcSpanStart();
+#endif
 
 #if PPC_SYSTEM_MODE
             /* Translate the address of the code. On failure the exception is pending and taken in the next round */
             if (!PPCMMUFetch(getCTX(), copyPC)) {
+#if PPC_IRQ_SPANS
+                ppcSpanEnd(jitStart, PPC_SPAN_JIT, copyPC);
+#endif
 #if PPC_PERF
                 { extern uint64_t ppc_time[4]; extern uint32_t ppc_time_n[4]; uint64_t t1; __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(t1)); ppc_time[0] += t1 - slow_t0; ppc_time_n[0]++; }
 #endif
@@ -862,7 +933,22 @@ void PPCMainLoop()
                 { extern uint32_t ppc_perf[12]; ppc_perf[10]++; }
 #endif
                 countFastIndirect(PPC_FI_C_TRANSLATE);
+
+#if PI5_TRANSFER_TRACE
+                uint32_t started = tr_now();
+#endif
                 node = PPC_GetTranslationUnit((uint32_t *)(uintptr_t)copyPC);
+#if PI5_TRANSFER_TRACE
+                uint32_t elapsed=tr_now()-started;
+                xfer.jit++; xfer.jit_ticks += elapsed;
+                if (xfer.step && elapsed>xfer.stats[3]) {
+                    xfer.stats[3]=elapsed;
+                    xfer.stats[4]=node->ptu_CompileTime;
+                    xfer.stats[5]=node->ptu_VerifyTime;
+                    xfer.stats[6]=node->ptu_PPCInsnCnt;
+                }
+#endif
+
             }
 
 #if EMU68_USE_LRU
@@ -874,6 +960,9 @@ void PPCMainLoop()
 #endif
 #if PPC_PERF
             { extern uint64_t ppc_time[4]; extern uint32_t ppc_time_n[4]; uint64_t t1; __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(t1)); ppc_time[0] += t1 - slow_t0; ppc_time_n[0]++; }
+#endif
+#if PPC_IRQ_SPANS
+            ppcSpanEnd(jitStart, PPC_SPAN_JIT, copyPC);
 #endif
             /* Load CPU context */
             loadContext(GET_HOST_CTX());
@@ -979,7 +1068,7 @@ extern "C" void StartupPPC()
     __asm__ volatile("mov " CTX_POINTER_ASM ", %0\n"::"r"(&ppc));
 
 #if PPC_BRIDGE
-    Emu68::PPC::PPCBridgeInit();
+    Emu68::PPC::PPCBridgeInit(&ppc);
 #else
     kprintf("[PPC] Waiting for startup\n");
 
@@ -1039,7 +1128,30 @@ extern "C" void PPCReportInterrupt(int interrupt)
     switch (interrupt)
     {
         case 0x900:
+#if PPC_VIRTUAL_DEC
+            if (ctx->dec.scale) {
+                uint64_t now;
+                __asm__ volatile("mrs %0, CNTPCT_EL0" : "=r"(now));
+#if PPC_IRQ_TIMING
+                const uint64_t due = ctx->dec.deadline;
+#endif
+                if (ctx->dec.expire(now)) {
+#if PPC_IRQ_TIMING
+                    if (!ctx->INT.DEC) {
+                        ppc_dec_due = due;
+#if PPC_IRQ_SPANS
+                        ppcIrqSeen(&ppc_irq_dec, due, now, PPC_IRQ_TIMER);
+#endif
+                    }
+#endif
+                    ctx->INT.DEC = 1;
+                }
+                __asm__ volatile("msr CNTP_CVAL_EL0, %0; msr CNTP_CTL_EL0, %1; isb"
+                                 :: "r"(ctx->dec.deadline), "r"(1ULL) : "memory");
+            }
+#else
             ctx->INT.DEC = 1;
+#endif
             break;
         case 0x500:
             ctx->INT.EXT = 1;

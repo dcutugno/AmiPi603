@@ -4,7 +4,7 @@
 */
 #pragma once
 
-// Included only by rc.c and the standalone diagnostics harness. log_ring/log_total belong to that caller.
+// log_ring/log_total belong to the platform or standalone diagnostics harness.
 #include "ppc_diagnostics.h"
 
 #if PPC_BOARD
@@ -51,7 +51,12 @@ static DIAG_INTEGER void diagLog(const char* text, uint32_t length)
     // Reserve the entire line, so even a crashed print_lock owner cannot block or interleave it.
     const uint32_t at = __atomic_fetch_add(&log_total, length, __ATOMIC_RELAXED);
     for (uint32_t i = 0; i < length; i++) {
+#ifdef BCM2712
+        /* The Pi 5 UART consumer must distinguish a reservation from published text. */
+        __atomic_store_n(&log_ring[(at + i) % LOG_SIZE], text[i], __ATOMIC_RELEASE);
+#else
         log_ring[(at + i) % LOG_SIZE] = text[i];
+#endif
     }
 #if PPC_WATCHDOG == 1
     log_to_memory(at + length - 1);
@@ -100,8 +105,112 @@ DIAG_INTEGER void ppcRecordHostFault(uint32_t core, uint32_t vector, uint64_t es
     __atomic_store_n(&record->claimed, 2, __ATOMIC_RELEASE);
 }
 
+#if PPC_IRQ_TIMING
+// Start only after boot. Cap telemetry at four windows per source.
+struct PPCIrqWindow ppc_irq_ext = { .count = PPC_IRQ_N+1 }, ppc_irq_dec = { .count = PPC_IRQ_N+1 };
+uint64_t ppc_ext_edge, ppc_ext_observed, ppc_ext_taken, ppc_dec_due;
+
+#if PPC_IRQ_SPANS
+struct PPCSpan ppc_spans[8];
+uint32_t ppc_span_next, ppc_span_active, ppc_dec_sealed;
+struct PPCDecBin ppc_dec_bins[PPC_DEC_BINS];
+
+static DIAG_INTEGER void decReport(void)
+{
+    static unsigned sent;
+    const unsigned stop = __atomic_load_n(&ppc_dec_sealed, __ATOMIC_ACQUIRE);
+    while (sent < stop) {
+        const struct PPCDecBin *b = &ppc_dec_bins[sent++];
+        char line[160];
+        char *out = diagHex(line, "[DLY] bin=", sent, 2);
+        out = diagHex(out, " n=", b->samples, 8);
+        out = diagHex(out, " max=", b->peak, 8);
+        out = diagHex(out, " pre=", b->first, 8);
+        out = diagHex(out, " f=", b->flags, 1);
+        out = diagHex(out, " pc=", b->pc, 8);
+        out = diagHex(out, " via=", b->via, 1);
+        out = diagHex(out, " seen=", b->seen, 8);
+        out = diagHex(out, " op=", b->op, 1);
+        out = diagHex(out, " at=", b->arg, 8);
+        out = diagHex(out, " dt=", b->overlap, 8);
+        *out++ = '\n';
+        diagLog(line, out-line);
+    }
+}
+#endif
+
+static DIAG_INTEGER void irqReport(struct PPCIrqWindow *w, const char *label, unsigned *round, uint64_t freq)
+{
+    unsigned n = __atomic_load_n(&w->count, __ATOMIC_ACQUIRE);
+    if (*round >= 4 || n < PPC_IRQ_N) return;
+    if (n == PPC_IRQ_N) {
+        // The producer waits at count == N. Sort only on the housekeeper core.
+        for (unsigned i=1; i<PPC_IRQ_N; i++) {
+            uint32_t x = w->ticks[i];
+            unsigned j = i;
+            while (j && w->ticks[j-1] > x) {
+                w->ticks[j] = w->ticks[j-1];
+                --j;
+            }
+            w->ticks[j] = x;
+        }
+        char line[160];
+        char *out = diagHex(line, label, ++*round, 1);
+        out = diagHex(out, " hz=", freq, 8);
+        out = diagHex(out, " n=", PPC_IRQ_N, 4);
+        out = diagHex(out, " p50=", w->ticks[63], 8);
+        out = diagHex(out, " p95=", w->ticks[121], 8);
+        out = diagHex(out, " max=", w->ticks[127], 8);
+        *out++ = '\n';
+        diagLog(line, out-line);
+        out = diagHex(line, w == &ppc_irq_ext ? "[WAIT] EXT r=" : "[WAIT] DEC r=", *round, 1);
+        out = diagHex(out, " blocked=", w->blocked, 4);
+        out = diagHex(out, " masked=", w->masked, 4);
+        out = diagHex(out, " before=", w->peak_first, 8);
+        out = diagHex(out, " after=", w->peak - w->peak_first, 8);
+        out = diagHex(out, " flags=", w->peak_flags, 1);
+        out = diagHex(out, " pc=", w->peak_pc, 8);
+#if PPC_IRQ_SPANS
+        out = diagHex(out, " via=", w->peak_path, 1);
+        out = diagHex(out, " seen=", w->peak_seen, 8);
+        out = diagHex(out, " op=", w->peak_op, 1);
+        out = diagHex(out, " at=", w->peak_arg, 8);
+        out = diagHex(out, " dt=", w->peak_overlap, 8);
+#endif
+        *out++ = '\n';
+        diagLog(line, out-line);
+    }
+    if (*round < 4) {
+        w->blocked = w->masked = 0;
+        __atomic_store_n(&w->count, 0, __ATOMIC_RELEASE);
+    }
+}
+#endif
+
 DIAG_INTEGER void ppcDiagnosticPoll(uint64_t now, uint64_t freq)
 {
+#if PPC_IRQ_TIMING
+    static uint64_t next;
+    static unsigned ext_round, dec_round;
+    if (!next) next = now + 35 * freq;
+#if PPC_IRQ_SPANS
+    static unsigned epoch;
+    decReport();
+    if (now >= next && (epoch <= PPC_DEC_BINS || ext_round < 4 || dec_round < 4)) {
+#else
+    if (now >= next && (ext_round < 4 || dec_round < 4)) {
+#endif
+        next = now + 3 * freq;
+        irqReport(&ppc_irq_ext, "\n[IRQ] EXT round=", &ext_round, freq);
+        irqReport(&ppc_irq_dec, "\n[IRQ] DEC round=", &dec_round, freq);
+#if PPC_IRQ_SPANS
+        if (epoch <= PPC_DEC_BINS) {
+            ++epoch;
+            __atomic_store_n(&ppc_span_active, epoch <= PPC_DEC_BINS ? epoch : 0, __ATOMIC_RELEASE);
+        }
+#endif
+    }
+#endif
     static uint64_t observed;
     static int reported;
     const uint64_t ticks = __atomic_load_n(&ppc_heartbeat.ticks, __ATOMIC_ACQUIRE);

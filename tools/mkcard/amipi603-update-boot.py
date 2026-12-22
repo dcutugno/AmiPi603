@@ -3,7 +3,7 @@
 """Update the firmware on an existing AmiPi603 card's boot partition, without reinstalling AmigaOS.
 
 The card's FAT boot partition is mounted by your computer (macOS, Windows, Linux) when you insert the card.
-Replaces AmiPi603.img and overlays/emu68.dtbo, and rebuilds rom-bppc.bin with the new minirom while keeping
+Replaces AmiPi603.img (and AmiPi603-pi5.img on a card that has it) and overlays/emu68.dtbo, and rebuilds rom-bppc.bin with the new minirom while keeping
 the Kickstart and Wi-Fi files already in it. config.txt (and any Wi-Fi settings in it) is left untouched.
 The previous files are kept as *.prev. AmigaOS drivers are updated separately, from AmigaOS (Update-AmiPi603).
 """
@@ -43,6 +43,9 @@ def update(boot, artifacts):
     changes = (('AmiPi603.img', (artifacts / 'AmiPi603.img').read_bytes()),
                ('overlays/emu68.dtbo', (artifacts / 'emu68.dtbo').read_bytes()),
                ('rom-bppc.bin', rom))
+    if (boot / 'AmiPi603-pi5.img').is_file() and (artifacts / 'AmiPi603-pi5.img').is_file():
+        # one card for the Pi 4 and the Pi 5 (0.3.0 on): its Pi 5 kernel too
+        changes += (('AmiPi603-pi5.img', (artifacts / 'AmiPi603-pi5.img').read_bytes()),)
     for name, data in changes:  # all inputs checked above: only now touch the card
         target = boot / name
         shutil.copyfile(target, target.with_name(target.name + '.prev'))

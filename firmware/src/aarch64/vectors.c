@@ -154,7 +154,9 @@ void  __attribute__((used)) __stub_vectors()
 "       .balign 0x80                    \n"
 "curr_el_spx_irq:                       \n" // The exception handler for an IRQ exception from 
 "       stp x0, x1, [sp, -16]!          \n" // the current EL using the current SP.
-"       mrs x0, MPIDR_EL1               \n" // Check CPU core id
+"       mrs x0, MPIDR_EL1               \n" // Check CPU core id (Aff0 on A53/A72, Aff1 on A76)
+"       lsr x1, x0, #8                  \n"
+"       orr x0, x0, x1                  \n"
 "       tst x0, #3                      \n" // if Core ID != 0
 "       b.ne 2f                         \n" // Go to SysHandler
 "       mrs x0, SPSR_EL1                \n" // Get SPSR
@@ -179,7 +181,9 @@ void  __attribute__((used)) __stub_vectors()
 "       .balign 0x80                    \n"
 "curr_el_spx_fiq:                       \n" // The exception handler for an FIQ from 
 "       stp x0, x1, [sp, -16]!          \n" // the current EL using the current SP.
-"       mrs x0, MPIDR_EL1               \n" // Check CPU core id
+"       mrs x0, MPIDR_EL1               \n" // Check CPU core id (Aff0 on A53/A72, Aff1 on A76)
+"       lsr x1, x0, #8                  \n"
+"       orr x0, x0, x1                  \n"
 "       tst x0, #3                      \n" // if Core ID != 0
 "       b.ne 2b                         \n" // Go to SysHandler
 "       mrs x0, SPSR_EL1                \n" // Get SPSR
@@ -206,6 +210,7 @@ void  __attribute__((used)) __stub_vectors()
 #else
 "       stp x0, x1, [sp, -16]!          \n" // exception from the current EL using the
 "       mrs x0, MPIDR_EL1               \n" // Only core 0 runs the 68k: the level 7 interrupt below and
+"       orr x0, x0, x0, lsr #8          \n" // Aff1 on A76, Aff0 on A72
 "       tst x0, #3                      \n" // the masking on return are meant for it. On the core of the
 "       b.ne 3f                         \n" // PPC they left all interrupts masked for good (no decrementer).
 "       mrs x0, SPSR_EL1                \n" // Get SPSR
@@ -293,7 +298,7 @@ void  __attribute__((used)) __stub_vectors()
         SAVE_CONTEXT                        // exception from a lower EL(AArch32).
 "       mov x0, #0xffff                 \n"
 "       mov x1, sp                      \n"
-"       bl IRQHandler                   \n"
+"       bl IRQFrame                     \n"
         // Fallback to exit
 "ExceptionExit:                         \n"
         LOAD_CONTEXT
@@ -359,6 +364,15 @@ uint32_t z2_ram_autoconf = 1;
 uint64_t z2_ram_base = 0;
 
 static uint32_t spoof_df0_id = 0;
+
+#ifdef BCM2712
+void bcm2712_reset_int_shadow(void)
+{
+    INT_shadow.INTENA = 0;
+    INT_shadow.INTREQ = 0;
+    INT_shadow.ARMPending = 0;
+}
+#endif
 
 // Amiga specific registers
 enum
@@ -919,7 +933,7 @@ static inline int this_cpu(void)
 {
     uint64_t id;
     __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(id));
-    return id & 3;
+    return ((id >> 8) | id) & 3;
 }
 
 /*
@@ -930,11 +944,13 @@ static uint64_t *simd_frame[4];
 
 static uint64_t *simd_saved(int fpn)
 {
-    static const int8_t slot[32] = { 0, 1, 2, 3, 4, 5, 6, 7, -1, -1, -1, -1, -1, -1, -1, -1,
-                                     8, 9, 10, 16, -1, -1, -1, -1, -1, -1, -1, 11, 12, 13, 14, 15 };
     uint64_t *frame = simd_frame[this_cpu()];
 
-    return frame && slot[fpn & 31] >= 0 ? frame + 2 + 2 * slot[fpn & 31] : NULL;
+    /* The 32-byte header is followed by Q0..Q31. STP Q writes the whole 128-bit
+       register in host byte order. D[0] is the second doubleword on big-endian
+       ARM, even for an S[0] access. */
+    const unsigned low = __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__;
+    return frame ? frame + 4 + 2 * (fpn & 31) + low : NULL;
 }
 
 /* PPC core: the address of the access on the bus is the decoded (effective) one plus this, in 32 bits */
@@ -2368,44 +2384,75 @@ int SYSPageFaultReadHandler(uint32_t vector, uint64_t *ctx, uint64_t elr, uint64
 #include "disasm.h"
 
 __attribute__((used))
-int PPCDataAbort(uint64_t *frame, uint64_t elr, uint64_t esr, uint64_t *far_p);
+int PPCDataAbortBody(uint64_t *frame, uint64_t elr, uint64_t esr, uint64_t *far_p);
 
 /*
-    Translated PPC code keeps the floating point registers of the guest in v0-v7, v16-v18 and v27-v31, which the
-    compiler uses freely (copies of memory go through them). Everything below - device models included - runs in
-    the middle of guest code, so the entry point saves them.
+    A nonzero ASID identifies the PPC tree. Protect the whole live JIT context
+    before calling any C code, including IRQ and nested abort handlers. V20..26
+    hold integer state, CR, XER, the epoch and the context pointer. The device
+    accessors can edit the saved scalar result in place. ASID zero retains the
+    original handler ABI (x2 == NULL for SYSHandlerBody).
 */
 void SYSHandlerBody(uint32_t vector, uint64_t *ctx, uint64_t *simd);
 __asm__(
-"       .text                           \n"
-"       .globl SYSHandler               \n"
-"SYSHandler:                            \n"
-"       mrs x2, TTBR0_EL1               \n"   // only in guest code of the PPC (its tree has an ASID): the 68k
-"       lsr x2, x2, #48                 \n"   // side gets values back from its handlers in these registers
-"       cbz x2, SYSHandlerBody          \n"
-"       stp x29, x30, [sp, #-288]!      \n"
-"       stp q0, q1, [sp, #16]           \n"
-"       stp q2, q3, [sp, #48]           \n"
-"       stp q4, q5, [sp, #80]           \n"
-"       stp q6, q7, [sp, #112]          \n"
-"       stp q16, q17, [sp, #144]        \n"
-"       stp q18, q27, [sp, #176]        \n"
-"       stp q28, q29, [sp, #208]        \n"
-"       stp q30, q31, [sp, #240]        \n"
-"       str q19, [sp, #272]             \n"
-"       mov x2, sp                      \n"
-"       bl SYSHandlerBody               \n"
-"       ldr q19, [sp, #272]             \n"
-"       ldp q0, q1, [sp, #16]           \n"
-"       ldp q2, q3, [sp, #48]           \n"
-"       ldp q4, q5, [sp, #80]           \n"
-"       ldp q6, q7, [sp, #112]          \n"
-"       ldp q16, q17, [sp, #144]        \n"
-"       ldp q18, q27, [sp, #176]        \n"
-"       ldp q28, q29, [sp, #208]        \n"
-"       ldp q30, q31, [sp, #240]        \n"
-"       ldp x29, x30, [sp], #288        \n"
-"       ret                             \n"
+"       .text\n"
+"       .macro ppc_frame handler\n"
+"       mrs x2, TTBR0_EL1\n"
+"       lsr x2, x2, #48\n"
+"       cbz x2, \\handler\n"
+"       sub sp, sp, #544\n"
+"       stp x29, x30, [sp]\n"
+"       mrs x3, fpcr\n"
+"       mrs x4, fpsr\n"
+"       stp x3, x4, [sp, #16]\n"
+"       stp q0, q1, [sp, #32]\n"
+"       stp q2, q3, [sp, #64]\n"
+"       stp q4, q5, [sp, #96]\n"
+"       stp q6, q7, [sp, #128]\n"
+"       stp q8, q9, [sp, #160]\n"
+"       stp q10, q11, [sp, #192]\n"
+"       stp q12, q13, [sp, #224]\n"
+"       stp q14, q15, [sp, #256]\n"
+"       stp q16, q17, [sp, #288]\n"
+"       stp q18, q19, [sp, #320]\n"
+"       stp q20, q21, [sp, #352]\n"
+"       stp q22, q23, [sp, #384]\n"
+"       stp q24, q25, [sp, #416]\n"
+"       stp q26, q27, [sp, #448]\n"
+"       stp q28, q29, [sp, #480]\n"
+"       stp q30, q31, [sp, #512]\n"
+"       mov x2, sp\n"
+"       bl \\handler\n"
+"       ldp q0, q1, [sp, #32]\n"
+"       ldp q2, q3, [sp, #64]\n"
+"       ldp q4, q5, [sp, #96]\n"
+"       ldp q6, q7, [sp, #128]\n"
+"       ldp q8, q9, [sp, #160]\n"
+"       ldp q10, q11, [sp, #192]\n"
+"       ldp q12, q13, [sp, #224]\n"
+"       ldp q14, q15, [sp, #256]\n"
+"       ldp q16, q17, [sp, #288]\n"
+"       ldp q18, q19, [sp, #320]\n"
+"       ldp q20, q21, [sp, #352]\n"
+"       ldp q22, q23, [sp, #384]\n"
+"       ldp q24, q25, [sp, #416]\n"
+"       ldp q26, q27, [sp, #448]\n"
+"       ldp q28, q29, [sp, #480]\n"
+"       ldp q30, q31, [sp, #512]\n"
+"       ldp x3, x4, [sp, #16]\n"
+"       msr fpcr, x3\n"
+"       msr fpsr, x4\n"
+"       ldp x29, x30, [sp]\n"
+"       add sp, sp, #544\n"
+"       ret\n"
+"       .endm\n"
+"       .globl SYSHandler\n"
+"SYSHandler:\n"
+"       ppc_frame SYSHandlerBody\n"
+"       .globl IRQFrame\n"
+"IRQFrame:\n"
+"       ppc_frame IRQHandler\n"
+"       .purgem ppc_frame\n"
 );
 
 static void SYSHandlerBody2(uint32_t vector, uint64_t *ctx);
@@ -2430,7 +2477,7 @@ static void SYSHandlerBody2(uint32_t vector, uint64_t *ctx)
     __asm__ volatile("mrs %0, FAR_EL1":"=r"(far));
     __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(cpu_id));
    
-    cpu_id &= 3;
+    cpu_id = ((cpu_id >> 8) | cpu_id) & 3;
 
     if ((vector & 0x1ff) == 0x00 && (esr & 0xf8000000) == 0x90000000)
     {
@@ -2444,7 +2491,7 @@ static void SYSHandlerBody2(uint32_t vector, uint64_t *ctx)
         if (ttbr0 >> 48)
         {
             const uint64_t ea = far;
-            const int done = PPCDataAbort(ctx, elr, esr, &far);
+            const int done = PPCDataAbortBody(ctx, elr, esr, &far);
 
             /*
                 The handlers below decode the access anew and take its address from the registers, which is the
@@ -2672,7 +2719,8 @@ void SErrorOtherCore(uint64_t* ctx)
 #if PPC_BOARD
     uint64_t spsr;
     __asm__ volatile("mrs %0, SPSR_EL1" : "=r"(spsr));
-    ppcRecordHostFault(cpu_id & 3, 0x380, esr, elr, far, spsr, ctx, 0);
+    cpu_id = ((cpu_id >> 8) | cpu_id) & 3;
+    ppcRecordHostFault(cpu_id, 0x380, esr, elr, far, spsr, ctx, 0);
     if (!(cpu_id & 3)) {
         // Keep the existing 68k level-7 notification and return masking.
         struct M68KState* m68k;
@@ -2723,7 +2771,7 @@ static void IRQHandlerBody(void)
     __asm__ volatile("mrs %0, FAR_EL1":"=r"(far));
     __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(cpu_id));
    
-    cpu_id &= 3;
+    cpu_id = ((cpu_id >> 8) | cpu_id) & 3;
 
     /* Core 3 received IRQ */
     if (cpu_id == 3) {

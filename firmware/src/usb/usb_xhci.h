@@ -1,10 +1,15 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
 #include "usb_common.h"
+#if PI5_USB
+#define USB_PORTS 8 /* three roots plus up to four children of a USB2 hub */
+#define USB_SCRATCHPADS 8
+#else
 #define USB_PORTS 16 /* root ports plus children of the Pi 4 internal USB2 hub */
+#define USB_SCRATCHPADS 32
+#endif
 #define USB_RING_TRBS 64
 #define USB_IO_BYTES 65536u
-#define USB_SCRATCHPADS 32
 
 // Callbacks use CPU-endian register values. dma() must validate the ENTIRE extent,
 // physical contiguity and DT aperture, returning zero on failure. No guest pointers.
@@ -77,6 +82,9 @@ struct UsbHost {
 };
 int usbHostInit(struct UsbHost*, const struct UsbPlatform*);
 int usbHostStop(struct UsbHost*);
+#if PI5_USB
+int usbHostCheckRings(struct UsbHost*);
+#endif
 int usbHostPoll(struct UsbHost*);
 int usbControl(struct UsbHost*, struct UsbDevice*, uint8_t type, uint8_t request,
                uint16_t value, uint16_t index, void* data, unsigned size, unsigned* actual);

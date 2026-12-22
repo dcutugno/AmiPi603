@@ -89,10 +89,16 @@ class CardTests(unittest.TestCase):
             with self.subTest(install_mb=install_mb):
                 self.check_complete_image(install_mb)
 
+    def test_one_card_for_pi4_and_pi5(self):
+        self.check_complete_image(0, pi5=True)
+
+    def test_wifi_from_wizard(self):
+        self.check_complete_image(0, wifi=('Home Net', 'secret-pass'))
+
     def test_legacy_artifacts_without_usb(self):
         self.check_complete_image(0, with_usb=False)
 
-    def check_complete_image(self, install_mb, with_updates=False, with_usb=True):
+    def check_complete_image(self, install_mb, with_updates=False, with_usb=True, wifi=None, pi5=False):
         from pyfatfs.PyFatFS import PyFatFS
         from amitools.tools import xdftool
         with tempfile.TemporaryDirectory() as tmp:
@@ -105,6 +111,8 @@ class CardTests(unittest.TestCase):
                 (artifacts / m.USB_DRIVER).write_bytes(b'synthetic USB native device')
                 (artifacts / 'SoftComposite').write_bytes(b'synthetic SoftComposite')   # release sets from 0.2.7
             (artifacts / 'minirom.bin').write_bytes(b'\x11\x11synthetic minirom')
+            if pi5:
+                (artifacts / m.PI5_KERNEL).write_bytes(b'synthetic Pi 5 kernel')
             (tmp / 'kick.rom').write_bytes(bytes(512 * 1024))
             pins = copy.deepcopy(m.firmware_fetch.PINS)
             fixtures = {}
@@ -151,7 +159,7 @@ class CardTests(unittest.TestCase):
                 self.addCleanup(replacement.stop)
             with contextlib.redirect_stdout(io.StringIO()) as log:
                 try:
-                    m.main(args)
+                    m.main(args, wifi=wifi)
                 except BaseException:
                     print(log.getvalue(), file=sys.stderr)
                     raise
@@ -177,6 +185,28 @@ class CardTests(unittest.TestCase):
                 self.assertNotIn(b'\r', config)
                 self.assertNotIn(b'\r', fat.readbytes('SHA256SUMS.json'))
                 # The reference configuration: Bluetooth off, wired network, PPC board, interrupt gate, timebase.
+                if pi5:
+                    # One card: the Pi firmware picks [pi4] or [pi5], then [all]; Pi 5 files are present
+                    self.assertEqual(fat.readbytes(m.PI5_KERNEL), b'synthetic Pi 5 kernel')
+                    self.assertEqual(fat.readbytes('cmdline-pi5.txt'), b'buptest=0\n')
+                    for name in ('bcm2712-rpi-5-b.dtb', 'bcm2712d0-rpi-5-b.dtb'):
+                        self.assertEqual(fat.readbytes(name), fixtures[name])
+                    text = config.decode()
+                    pi4, rest = text.split('[pi4]\n', 1)[1].split('[pi5]\n', 1)
+                    pi5s, common = rest.split('[all]\n', 1)
+                    self.assertIn('kernel=AmiPi603.img\n', pi4)
+                    self.assertIn('dtoverlay=disable-bt\n', pi4)
+                    self.assertIn('kernel=AmiPi603-pi5.img\n', pi5s)
+                    self.assertIn('os_check=0\n', pi5s)
+                    self.assertIn('cmdline=cmdline-pi5.txt\n', pi5s)
+                    self.assertIn('initramfs rom-bppc.bin\n', common)
+                    self.assertIn('dtoverlay=emu68,ethernet,ppc_enable,blizzard_ppc,int2_gate,ppc_tb_mul=12\n', common)
+                    self.assertNotIn('kernel=', common)
+                    return
+                if wifi:
+                    self.assertIn(b'dtoverlay=disable-bt\ndtoverlay=emu68,ppc_enable,blizzard_ppc,int2_gate,ppc_tb_mul=12\n', config)
+                    self.assertTrue(config.endswith(b'dtparam=wifi_ssid=Home Net\ndtparam=wifi_psk=secret-pass\n'))
+                    return
                 self.assertIn(b'dtoverlay=disable-bt\ndtoverlay=emu68,ethernet,ppc_enable,blizzard_ppc,int2_gate,ppc_tb_mul=12\n', config)
                 self.assertNotIn(b'emu68,rc', config)
                 self.assertEqual(fat.readbytes('overlays/disable-bt.dtbo'), fixtures['disable-bt.dtbo'])
@@ -282,6 +312,27 @@ class CardTests(unittest.TestCase):
         xml = b'<array>' + entry(b'Extras Installer', b'SYS:Utilities/InstallExtras/Extras Installer') + keep + b'</array>'
         self.assertEqual(os4_install.without_extras_installer(xml), b'<array>' + keep + b'</array>')
         self.assertEqual(os4_install.without_extras_installer(b'<array>' + keep + b'</array>'), b'<array>' + keep + b'</array>')
+
+    def test_pi4_kernel_keeps_its_short_name(self):
+        # The Pi 4 firmware opens AmiPi603.img by its 8.3 name; AmiPi603-pi5.img once took it and the card did not start.
+        with tempfile.TemporaryDirectory() as tmp:
+            source, image = Path(tmp, 'boot'), Path(tmp, 'boot.fat')
+            (source / 'overlays').mkdir(parents=True)
+            for name in ('AmiPi603-pi5.img', 'AmiPi603.img', 'config.txt', 'rom-bppc.bin', 'start4.elf',
+                         'overlays/disable-bt.dtbo', 'overlays/emu68.dtbo'):
+                (source / name).write_bytes(name.encode())
+            m.fat_image(image, source)
+            data = image.read_bytes()
+        cluster_size = data[13] * 512
+        first = (struct.unpack_from('<H', data, 14)[0] + data[16] * struct.unpack_from('<I', data, 36)[0]) * 512
+        found = {}
+        for at in range(first, first + cluster_size * 8, 32):       # the root directory comes first on a fresh volume
+            if data[at] and data[at + 11] == 0 and data[at:at + 11].isascii():
+                cluster = struct.unpack_from('<H', data, at + 20)[0] << 16 | struct.unpack_from('<H', data, at + 26)[0]
+                start = first + (cluster - 2) * cluster_size
+                found[data[at:at + 11]] = data[start:start + struct.unpack_from('<I', data, at + 28)[0]]
+        self.assertEqual(found.get(b'AMIPI603IMG'), b'AmiPi603.img')
+        self.assertEqual(found.get(b'CONFIG  TXT'), b'config.txt')
 
     def test_iso_names_and_bounds(self):
         with tempfile.TemporaryDirectory() as tmp:

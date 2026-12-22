@@ -249,20 +249,25 @@ void PPCTranslatorContext::emitUnitExit()
 #endif
         emit({mov_simd_to_reg(0, CTX_POINTER), ldr64_offset(0, 1, __builtin_offsetof(PPCState, INT64)),
               ldp64(10, 4, 7, __builtin_offsetof(PPCFastMemo, key)),
-              ldr_offset(0, 2, __builtin_offsetof(PPCState, fast_generation)),
-              orr64_reg(2, REG_PC, 2, LSL, 32), cmp64_immed(1, 0), ccmp64_reg(4, 2, 0, A64_CC_EQ)});
+              ldr_offset(0, 2, __builtin_offsetof(PPCState, fast_generation)), mov_simd_to_reg(3, EPOCH),
+              orr64_reg(2, REG_PC, 2, LSL, 32), bfxil64(2, 3, 0, 2),   // key low bits: EPOCH IR/PR, as the LRU key
+              cmp64_immed(1, 0), ccmp64_reg(4, 2, 0, A64_CC_EQ)});
 #if PPC_BRIDGE
         // Watch is not guaranteed to publish an event. Compare BOTH live raw words to those certified at fill.
         emit({ldr64_offset(10, 3, __builtin_offsetof(PPCFastMemo, bridge)), ldr_offset(3, 4, BR_EVENT_SEQ * 4)});
 #if PPC_BRIDGE_ORDERED
         emit(dmb_ish());
 #endif
+#if PPC_BRIDGE_WATCH
         emit(ldr_offset(3, 5, BR_WATCH * 4));
 #if PPC_BRIDGE_ORDERED
         emit(dmb_ish());
 #endif
         emit({ldp(10, 6, 9, __builtin_offsetof(PPCFastMemo, event)),
               ccmp_reg(4, 6, 0, A64_CC_EQ), ccmp_reg(5, 9, 0, A64_CC_EQ)});
+#else
+        emit({ldr_offset(10, 6, __builtin_offsetof(PPCFastMemo, event)), ccmp_reg(4, 6, 0, A64_CC_EQ)});
+#endif
 #endif
         uint32_t* miss = tc_CodePtr;
         emit(b_cc(A64_CC_NE, 0));
@@ -297,7 +302,7 @@ void PPCTranslatorContext::emitUnitExit()
     emit(bx_lr());
 }
 
-void PPCTranslatorContext::emitLocalExit(uint32_t insn_fixup)
+void PPCTranslatorContext::emitLocalExit(uint32_t insn_fixup, bool deferDispatch)
 {
     flushAllGPRs();
 
@@ -320,7 +325,8 @@ void PPCTranslatorContext::emitLocalExit(uint32_t insn_fixup)
     (void)insn_fixup;
 #endif
 
-    emitUnitExit();
+    if (!deferDispatch)
+        emitUnitExit();
 }
 
 void PPCTranslatorContext::storeDirtyFPRs()

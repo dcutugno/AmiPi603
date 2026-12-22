@@ -33,13 +33,31 @@ sh tools/build/build-firmware.sh                     # NTSC Amiga, Paula copy st
 PAULA_CLOCK=3546895 sh tools/build/build-firmware.sh # PAL Amiga
 ```
 
-The script holds the exact configuration of the reference hardware (PowerPC 603e in system mode, Blizzard PPC board model with 512 MB, software TLB of 8 ways with 4096 data and 512 instruction sets, USB storage, V3D, HDMI audio, Paula copy) and writes `build/artifacts/AmiPi603.img` and `emu68.dtbo`. It refuses to produce an image with embedded Wi-Fi files.
+The script holds the exact configuration of the reference hardware (PowerPC 603e in system mode, Blizzard PPC board model with 512 MB, software TLB of 8 ways with 4096 data and 512 instruction sets, USB storage, V3D, HDMI audio, Paula copy) and writes `build/artifacts/AmiPi603.img` and `emu68.dtbo`, and with `PI5=ON` (the default) the Raspberry Pi 5 kernel `AmiPi603-pi5.img` from the same tree (`PI5=OFF` skips it). It refuses to produce an image with embedded Wi-Fi files.
 
 `3579545` is the NTSC Paula clock, matching the reference A1200. Use `3546895` for PAL. Do not select a clock merely from the HDMI monitor refresh rate. `AUTOSTART=OFF sh tools/build/build-firmware.sh` builds the manual variant, enabled later through the console. Record the clock and autostart setting in each artifact's release metadata. The feature flags above include the HDMI sink, listen-only Paula path and V3D backend.
 
 The release firmware reads the Cypress Wi-Fi files from the AP603WF1 container the card builder appends to `rom-bppc.bin`; see [FIRMWARE.md](FIRMWARE.md). `-DWIFI_FIRMWARE_DIR=...` (embedding the files) is meant for private builds only: do not distribute such an image.
 
 Upstream CMake still uses its historical internal target names. The published firmware artifact is renamed AmiPi603. 
+
+## Card Maker
+
+AmiPi603 Card Maker (`tools/mkcard/amipi603-card.py`) is built for each release, after the PAL and NTSC release folders exist, on a Mac with Python 3.12 and Tk (for example Homebrew `python-tk@3.12`) and Docker:
+
+```sh
+sh tools/build/build-card-app.sh <folder with AmiPi603-X-pal and AmiPi603-X-ntsc> <X>
+```
+
+It copies both release folders and the pinned Raspberry Pi and Wi-Fi files (downloaded and checked against `tools/mkcard/firmware-pins.json`) into the app, builds the macOS app with PyInstaller and the Windows executable with PyInstaller under Wine (Docker image `tobix/pywine:3.11`), and writes `AmiPi603-Card-Maker-X-macos.zip`, `AmiPi603-Card-Maker-X-windows.exe` and `SHA256SUMS-card-maker.txt` to `build/card-app/out`. Check each build without a window: `<app or exe> --selftest <folder with your ISO, Kickstart and updates> <new image file>` builds a card image with the bundled files. Card Maker carries one release, so a new release needs a new Card Maker; cards already in use are updated from AmigaOS with AmiPi603Update.
+
+## Release steps
+
+1. Firmware for NTSC and PAL (each with `AmiPi603-pi5.img`), drivers and minirom as above; package each variant folder with its `README.txt` and `SHA256SUMS.txt`.
+2. Card Maker for that version, as above, and its `--selftest` on both builds.
+3. Host verification below, then the release notes and the changelog.
+4. Publish the two variant archives, the two Card Maker files and `SHA256SUMS-card-maker.txt` together.
+5. End the release notes with: "AmiPi603 is built on [Emu68](https://github.com/michalsc/Emu68) by Michal Schulz and [PiStorm](https://github.com/captain-amygdala/pistorm) by Claude Schwarz."
 
 ## Host verification
 

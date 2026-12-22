@@ -53,9 +53,10 @@
     Where the memory of the board is in the RAM of the Pi. On hardware: below 1GB, at the address the firmware of the
     Pi makes of an Amiga address when it drops its two upper bits. 68k drivers (brcm-emmc.device, mailbox.resource)
     hand the firmware buffers by their Amiga address; with the memory at its own address above 1GB the answers went
-    elsewhere and the driver waited forever. On the test bench the memory file has it at its own address.
+    elsewhere and the driver waited forever. The test bench and BCM2712 SDMA use the actual board
+    address. On BCM2712 the low alias would also overwrite the boot firmware.
 */
-#if PISTORM_BRIDGE
+#if PISTORM_BRIDGE || defined(BCM2712)
 #define RAM_HOST    RAM_BASE
 #else
 #define RAM_HOST    0x00000000u     /* the emulator has moved itself to the top of the RAM by then */
@@ -122,9 +123,32 @@ static uint32_t port_irq_causes;               /* shared PORTS line, independent
 static uint32_t port_irqs(void) { return __atomic_load_n(&port_irq_causes, __ATOMIC_ACQUIRE); }
 static uint8_t kickstart[MAP_SIZE];             /* the Kickstart as loaded, to undo MapROM (the boot image is freed) */
 static volatile uint8_t board_lock;
+#ifdef BCM2712
+/* Only expose RTG when the Pi 5 actually has a usable display. */
+static uint8_t port_off[2] = { 1, 1 };
+#else
 static uint8_t port_off[2];                     /* HDMI port, network port switched off */
+#endif
 volatile int rc_mouse_x, rc_mouse_y, rc_mouse_button;    /* remote control: counts still to move, left button down */
 int bppc_trace;                                 /* print every register access (/emu68/blizzard-ppc-trace) */
+
+#if PPC_V3D_PREPARE
+void BPPCPrepareGraphics(void)
+{
+    extern unsigned rtg3dV3dPrepare(void);
+    if (port_off[0]) return;
+    uint64_t start, end;
+    __asm__ volatile("isb; mrs %0, CNTPCT_EL0" : "=r"(start) :: "memory");
+    const unsigned result = rtg3dV3dPrepare();
+    __asm__ volatile("isb; mrs %0, CNTPCT_EL0" : "=r"(end) :: "memory");
+    const uint32_t elapsed = (uint32_t)(end - start);
+#ifdef BCM2712
+    kprintf("[RTG] Pi 5 V3D prepare result=%d ticks=%d\n", result, elapsed);
+#else
+    kprintf("[RTG] V3D prepare result=%d ticks=%d\n", result, elapsed);
+#endif
+}
+#endif
 
 static uint32_t bus(uint32_t addr, int size, int write, uint32_t value);
 uint32_t SDPort(uint32_t offset, int size, int write, uint32_t value);
@@ -222,6 +246,9 @@ static void rethink(void)
     }
 
     if (get(BR_EXT_IRQ) != (uint32_t)ext) {
+#if PPC_IRQ_TIMING
+        __atomic_store_n(&ppc_ext_edge, ext ? ppcIrqClock() : 0, __ATOMIC_RELEASE);
+#endif
         put(BR_EXT_IRQ, ext);
 #if PPC_IRQ_LAT
         if (ext && !ppc_irq_lat.raised) {
@@ -576,12 +603,31 @@ static uint32_t board_access(uint32_t addr, int size, int write, uint32_t value,
         if (!from_ppc || ((offset & 0xff00) == 0x0100 && port_off[0]) || ((offset & 0xff00) == 0x0200 && port_off[1]))
             return 0;
 #if PPC_USB
-        /* 0000 SD, 0100 RTG, 0200 Wi-Fi; 0300 was an unused SD alias. */
+        /* One map on both Pis: 0000 SD, 0100 RTG, 0200 network, 0300 USB, 0400 monitor,
+           0500 Pi 5 USB probe (diagnostic), 0600 Pi 5 temperature and fan. */
         if ((offset & 0xff00) == 0x0300) return USBPort(offset,size,write,value);
 #endif
+#ifdef BCM2712
+#if PI5_RTG
+        if ((offset & 0xff00) == 0x0100) return RTGPort(offset, size, write, value);
+#endif
+#if PI5_ETH
+        extern uint32_t pi5_eth_port(uint32_t, int, int, uint32_t);
+        if ((offset & 0xff00) == 0x0200) return pi5_eth_port(offset, size, write, value);
+#endif
+#if PI5_USB_PROBE
+        extern uint32_t pi5_usb_probe(unsigned, int, int);
+        if ((offset & 0xff00) == 0x0500) return pi5_usb_probe(offset, size, write);
+#endif
+        extern uint32_t Pi5SensorPort(uint32_t, int, int);
+        if ((offset & 0xff00) == 0x0600) return Pi5SensorPort(offset, size, write);
+        if ((offset & 0xff00) == 0x0400) { uint32_t MonitorPort(uint32_t, int, int, uint32_t); return MonitorPort(offset, size, write, value); }
+        return (offset & 0xff00) ? 0 : SDPort(offset, size, write, value);
+#else
         if ((offset & 0xff00) == 0x0400) { uint32_t MonitorPort(uint32_t, int, int, uint32_t); return MonitorPort(offset, size, write, value); }
         return (offset & 0xff00) == 0x0100 ? RTGPort(offset, size, write, value) :
                (offset & 0xff00) == 0x0200 ? WiFiPort(offset, size, write, value) : SDPort(offset, size, write, value);
+#endif
     }
 
     if (offset >= 0x60000)
@@ -957,13 +1003,19 @@ int BPPCHold68k(void)
     /* While the 68k is held its core copies the screen of the PPC guest to the HDMI output and serves its network */
     while (bppc_m68k_halt && !bppc_amiga_reset) {
         sd_reset_service();
+#ifndef BCM2712
         if (!(RTGFrame() | WiFiService()))
+#elif PI5_RTG
+        if (port_off[0] || !RTGFrame())
+#endif
             asm volatile("wfe");
     }
     sd_reset_service();
     if (restart || bppc_m68k_reset || bppc_amiga_reset)
         SDQuiesce();                          /* core 0, before board_lock and before releasing the 68k */
+#if !defined(BCM2712) || PI5_RTG
     RTGReset();
+#endif
 
     restart |= bppc_m68k_reset;
     bppc_m68k_reset = 0;
@@ -1040,8 +1092,21 @@ static void * __attribute__((used, section(".boards.z2"))) _hole = &hole;
 void BPPCInit(const uint8_t *rom, const uint8_t *flash, int trace, int sd_selftest)
 {
     hole.enabled = 1;
+#ifndef BCM2712
     port_off[0] = dt_find_property(dt_find_node("/emu68"), "rtg-off") != NULL;
     port_off[1] = dt_find_property(dt_find_node("/emu68"), "net-off") != NULL;
+#elif PI5_RTG
+    extern int pi5_rtg_ready(void);
+    port_off[0] = !pi5_rtg_ready() || dt_find_property(dt_find_node("/emu68"), "rtg-off") != NULL;
+    kprintf("[RTG] Pi 5 guest display %s\n", port_off[0] ? "off" : "ready");
+#endif
+#if defined(BCM2712) && PI5_ETH
+    extern int pi5_eth_init(void);
+    of_node_t *cfg = dt_find_node("/emu68");
+    port_off[1] = !cfg || dt_find_property(cfg, "net-off") ||
+                  !dt_find_property(cfg, "ethernet") || !pi5_eth_init();
+    kprintf("[ETH] guest port %s\n", port_off[1] ? "off" : "ready");
+#endif
     bppc_trace = trace;
     for (uint32_t i=0; i < MAP_SIZE; i++)
         kickstart[i] = rom[i];
@@ -1057,10 +1122,12 @@ void BPPCInit(const uint8_t *rom, const uint8_t *flash, int trace, int sd_selfte
         now: a clock query at a card start or a change of the screen mode wrote into memory of the guest. It moves
         behind the board memory and its hole, still below 1GB as the firmware wants.
     */
+#ifndef BCM2712
     {
         extern uint32_t *FBReq;
         FBReq = (uint32_t *)KERNEL(RAM_SIZE + 0x01000000u);
     }
+#endif
 #endif
     for (uint32_t i=0; i < 0x80000; i++)
         KERNEL(0x00f00000)[i] = flash[i];

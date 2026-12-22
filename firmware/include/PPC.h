@@ -17,6 +17,9 @@
 #include "config.h"
 #include "A64.h"
 #include "ppc_fast_indirect.h"
+#if PPC_VIRTUAL_DEC
+#include <emu68/ppc/decrementer.hpp>
+#endif
 
 #include <emu68/TranslatorContext>
 #include <emu68/ppc/PPCTranslatorContext.hpp>
@@ -123,6 +126,9 @@ struct PPCState
     // Zero means no pending result; 1 means double, 897 means single. Keep old ABI offsets intact.
     uint64_t fprf_result;
     uint32_t fprf_pending;
+#if PPC_VIRTUAL_DEC
+    Decrementer dec;
+#endif
 #if PPC_BRIDGE && PPC_BRIDGE_LOOP_POLL
     const volatile uint32_t *bridge_seq;
     uint32_t bridge_seen_raw;
@@ -441,7 +447,10 @@ uint32_t *PopReturnAddress(uint8_t *success);
 void PushReturnAddress(uint32_t *ret_addr);
 #endif
 /* System mode address translation, PPC_MMU.cpp */
-enum { MMU_OP_TLBIE = 1, MMU_OP_TLBLD, MMU_OP_TLBLI, MMU_OP_SR, MMU_OP_BAT, MMU_OP_STRING };
+enum { MMU_OP_TLBIE = 1, MMU_OP_TLBLD, MMU_OP_TLBLI, MMU_OP_SR, MMU_OP_BAT, MMU_OP_STRING, MMU_OP_DEC };
+#if PPC_VIRTUAL_DEC
+namespace Emit { void writeDEC(PPCState *ctx, uint32_t value); }
+#endif
 #if PPC_M68K_HCALL
 void ppcM68kHypercall(struct PPCState* ctx);
 #endif
@@ -451,7 +460,7 @@ bool PPCMMUFetch(struct PPCState *ctx, uint32_t pc);
 extern uint32_t ppc_itlb_generation[32];
 
 /* Test bench, PPC_Bridge.cpp */
-void PPCBridgeInit();
+void PPCBridgeInit(struct PPCState *ctx);
 bool PPCBridgeEventPending();
 #if PPC_FAST_INDIRECT_ACTIVE
 uintptr_t fastIndirectEntry();

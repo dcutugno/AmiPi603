@@ -36,17 +36,23 @@
         0x148  write: byte length, execute synchronously; read: last submitted length
         0x14c  3D status: zero = success, otherwise command index << 8 | reason
         0x150  write: query selector; read: protocol version/limit (rtg3d_protocol.h)
+        0x160  Pi 5 read: 'TEMP'
+        0x164  Pi 5 read: signed SoC millidegrees Celsius, INT32_MIN if invalid
 
     full copy of every frame through the cached mapping of the framebuffer, no vertical sync. Dirty
     rectangles or handing the memory of the guest to the firmware directly if it is too slow.
 */
 
 #include "config.h"
+#if PI5_TRANSFER_TRACE
+#include <emu68/ppc/transfer_trace.h>
+#endif
+
 #if PPC_BOARD && PPC_PAULA_HDMI
 #include "../raspi/paula_hdmi.h"
 #endif
 
-#if PPC_BOARD
+#if PPC_BOARD && (!defined(BCM2712) || PI5_RTG)
 
 #include <stdint.h>
 #include "support.h"
@@ -59,10 +65,29 @@
 #include "rtg3d_v3d.h"
 #endif
 
+
+#if PI5_TRANSFER_TRACE
+struct TransferTrace xfer;
+#endif
 #define PAGES 4096
 
 extern void *PPCMMUHostAddress(uint32_t ea, int write);
+#if PI5_RTG
+#include "ppc_rtg.h"
+#include "bcm2712_fan.h"
+#if PI5_PCM
+#include "pi5_pcm.h"
+#include "pi5_paula.h"
+#endif
+#if PI5_GEO
+#include "pi5_geo.h"
+static uint32_t geoStatus;
+#endif
+extern void pi5_rtg_frame(const struct Pi5View *v, uint8_t *const *pages);
+extern void pi5_rtg_stop(void);
+#else
 extern uint32_t display_depth;
+#endif
 
 struct view { uint32_t size, depth, pitch, offset, enable; };
 
@@ -87,14 +112,15 @@ static uint8_t *piece(uint32_t at, uint32_t *n)
     return pages[at >> 12] ? pages[at >> 12] + (at & 4095) : NULL;
 }
 
+#ifndef PREFETCH
+#define PREFETCH 384    /* bytes ahead of the read; measured on a Pi 4, see research/STATUS.md 2026-12-19 */
+#endif
+#ifndef BCM2712
 /*
  * Copies for areas which may overlap by any distance: 32 bytes are read before they are written, so going up
  * is right for a destination below the source and going down for one above it. (memmove of support.c goes
  * byte by byte when the two are less than 16 bytes apart, which is what scrolling by a pixel is.)
  */
-#ifndef PREFETCH
-#define PREFETCH 384    /* bytes ahead of the read; measured on a Pi 4, see research/STATUS.md 2026-12-19 */
-#endif
 static void copy_up(uint8_t *d, const uint8_t *s, uint32_t n)
 {
     for (; n >= 32; d += 32, s += 32, n -= 32) {
@@ -116,14 +142,84 @@ static void copy_down(uint8_t *d, const uint8_t *s, uint32_t n)
     }
     for (; n; n--) { d--; s--; *(volatile uint8_t *)d = *s; }
 }
+#else
+/* Keep the reference selectable only in transfer diagnostics. */
+#if PI5_TRANSFER_TRACE || PI5_DRAW_TEST
+static unsigned stream_rows;
+#else
+#define stream_rows 0
+#endif
+
+/* Rectangles often move down by several scanlines. Process the rows
+ * bottom-up in that case, but copy each disjoint pair of spans forwards.
+ * The firmware memmove otherwise walks backwards according to physical
+ * address order, which is unrelated to the order of guest pages. */
+static inline void copy_span(uint8_t *to, const uint8_t *from, uint32_t n)
+{
+    const uintptr_t d = (uintptr_t)to, s = (uintptr_t)from;
+    if (d == s) return;
+    if ((d > s ? d - s : s - d) < n) {
+        memmove(to, from, n);
+        return;
+    }
+    /* Disjoint spans only. Align the stores, keep all prefetch addresses
+     * within the current pair of mapped pages and avoid live SIMD registers. */
+    if (stream_rows && n >= 512) {
+        uint32_t head = (-(uintptr_t)to) & 63;
+        if (head) {
+            __builtin_memcpy(to, from, 64);
+            to += head; from += head; n -= head;
+        }
+        while (n >= 512) {
+            __builtin_prefetch(from + 384, 0, 0);
+            __builtin_prefetch(to + 384, 1, 0);
+            __builtin_memcpy(to, from, 128);
+            to += 128; from += 128; n -= 128;
+        }
+    }
+    while (n >= 64) {
+        __builtin_memcpy(to, from, 64);
+        to += 64;
+        from += 64;
+        n -= 64;
+    }
+    if (n) memcpy(to, from, n);
+}
+
+/* Use integer pairs: translated code can have live SIMD registers here. */
+static inline void fill_span(uint8_t *dst, uint32_t n, uint32_t pen, int half)
+{
+    uint32_t pair = half ? (pen & 65535) * 0x10001u : pen;
+    uint64_t wide = ((uint64_t)pair << 32) | pair;
+    if (stream_rows && n >= 512) {
+        uint32_t head = (-(uintptr_t)dst) & 63;
+        if (head) {
+            for (unsigned i = 0; i < 64; i += 8) __builtin_memcpy(dst + i, &wide, 8);
+            dst += head; n -= head;
+        }
+        while (n >= 512) {
+            __builtin_prefetch(dst + 384, 1, 0);
+            for (unsigned i = 0; i < 128; i += 8) __builtin_memcpy(dst + i, &wide, 8);
+            dst += 128; n -= 128;
+        }
+    }
+    while (n >= 64) {
+        for (unsigned i = 0; i < 64; i += 8) __builtin_memcpy(dst + i, &wide, 8);
+        n -= 64;
+        dst += 64;
+    }
+    while (n >= 8) { __builtin_memcpy(dst, &wide, 8); n -= 8; dst += 8; }
+    if (n >= 4) { __builtin_memcpy(dst, &pair, 4); n -= 4; dst += 4; }
+    if (n) { uint16_t last = pen; __builtin_memcpy(dst, &last, 2); }
+}
+#endif
 
 static int drawing(uint32_t op)
 {
     const uint32_t bytes = draw[DRAW_BYTES], rows = draw[DRAW_ROWS];
     const uint64_t limit = (uint64_t)PAGES * 4096;
     const int copy = op == 1;
-    /* An overlapping copy to a higher address goes from the end */
-    const int back = copy && draw[DRAW_DST] > draw[DRAW_SRC];
+    int bottom_up = 0;
 
     if (op < 1 || op > 4 || !bytes || !rows || bytes > 0x10000 || rows > 0x10000 ||
         draw[DRAW_DST] + (uint64_t)(rows - 1) * draw[DRAW_DST_PITCH] + bytes > limit ||
@@ -143,13 +239,15 @@ static int drawing(uint32_t op)
         if (copy) {
             for (uint32_t p = s0 >> 12; p <= (s1 - 1) >> 12; p++) if (!pages[p]) return 0;
             if (draw[DRAW_SRC_PITCH] != draw[DRAW_DST_PITCH] && s0 < d1 && d0 < s1) return 0;
+            bottom_up = d0 > s0 && d0 < s1;
         }
     }
 
     for (uint32_t i = 0; i < rows; i++)
     {
-        const uint32_t y = back ? rows - 1 - i : i;
+        const uint32_t y = bottom_up ? rows - 1 - i : i;
         uint32_t d = draw[DRAW_DST] + y * draw[DRAW_DST_PITCH], s = draw[DRAW_SRC] + y * draw[DRAW_SRC_PITCH];
+        const int back = bottom_up && d - s < bytes;
         uint32_t left = bytes;
 
         while (left)
@@ -173,11 +271,17 @@ static int drawing(uint32_t op)
                     for (int k = 0; k < PREFETCH; k += 64)
                         __builtin_prefetch(back ? from + n - 1 - draw[DRAW_SRC_PITCH] - k : from + draw[DRAW_SRC_PITCH] + k);
                 if (copy)
+#ifdef BCM2712
+                    copy_span(to, from, n);
+                else if (op == 2 || op == 3)
+                    fill_span(to, n, draw[DRAW_VALUE], op == 2);
+#else
                     (back ? copy_down : copy_up)(to, from, n);
                 else if (op == 2)
                     for (uint32_t k = 0; k < n; k += 2) *(uint16_t *)(to + k) = draw[DRAW_VALUE];
                 else if (op == 3)
                     for (uint32_t k = 0; k < n; k += 4) *(uint32_t *)(to + k) = draw[DRAW_VALUE];
+#endif
                 else
                     for (uint32_t k = 0; k < n; k++) to[k] = ~to[k];
             }
@@ -195,6 +299,56 @@ uint32_t RTGPort(uint32_t offset, int size, int write, uint32_t value)
     switch (offset & 0xfc)
     {
         case 0x00: return 0x41505247;
+#if PI5_RTG
+#if PI5_V3D
+#if PI5_RTG_PROFILE
+        case 0xcc: return write ? 0 : 0x54494d31; /* TIM1 */
+        case 0xc8: {
+            static uint32_t guest_ticks;
+            if (write) guest_ticks = value;
+            return guest_ticks;
+        }
+#endif
+#if PI5_GEO
+        case 0xd4: return write ? 0 : GEO_ID;
+        case 0xd8:
+            if (write) {
+                /* As for the software rasterizer, preserve live guest FP state. */
+                uint64_t keep[16], fpsr, fpcr;
+                __asm__ volatile("stp q20, q21, [%2]\n stp q22, q23, [%2, #32]\n stp q24, q25, [%2, #64]\n str q26, [%2, #96]\n"
+                                 "mrs %0, FPSR\n mrs %1, FPCR" : "=&r"(fpsr), "=&r"(fpcr) : "r"(keep) : "memory");
+                __asm__ volatile("msr FPCR, xzr");      /* round to nearest for geometry, whatever the guest has set */
+                geoStatus = geoRun(value, PPCMMUHostAddress);
+                __asm__ volatile("ldp q20, q21, [%0]\n ldp q22, q23, [%0, #32]\n ldp q24, q25, [%0, #64]\n ldr q26, [%0, #96]\n"
+                                 "msr FPSR, %1\n msr FPCR, %2" : : "r"(keep), "r"(fpsr), "r"(fpcr) : "v20", "v21", "v22", "v23", "v24", "v25", "v26");
+            }
+            return geoStatus;
+#endif
+#if PI5_PCM
+#if PI5_PAULA
+        case 0xec: return write ? 0 : PA5_ID;
+#endif
+        case 0xdc: case 0xe0: case 0xe4: case 0xe8:
+            return pi5PcmPort(0x100 | (offset & 0xfc), write, value);
+#endif
+        case 0xd0: return write ? 0 : 0x43353652; /* C56R: one guest retry */
+        case 0xa0: return write ? 0 : 0x43353635; /* C565 */
+        case 0xa4: case 0xa8: case 0xac: case 0xb0: case 0xb4: case 0xb8: case 0xbc: case 0xc0:
+        case 0xc4: {
+            static unsigned comp[9];
+            unsigned index = ((offset & 0xfc) - 0xa4) / 4;
+            if (write) {
+                comp[index] = value;
+                if (index == 8) comp[8] = rtgComposite(comp, PPCMMUHostAddress, pages);
+            }
+            return comp[index];
+        }
+#endif
+        case 0x54: case 0x58: case 0x5c: {
+            extern uint32_t pi5_rtg_info(unsigned);
+            return write ? 0 : pi5_rtg_info(offset & 0xfc);
+        }
+#endif
         case 0x04: if (write) page_index = value; return page_index;
         case 0x08:
             if (write) {
@@ -216,6 +370,9 @@ uint32_t RTGPort(uint32_t offset, int size, int write, uint32_t value)
                 seq++;
                 active = pending;
                 seq++;
+#if PI5_RTG
+                __asm__ volatile("dsb ishst; sev" ::: "memory");
+#endif
             }
             return active.enable;
         case 0x20: case 0x24: case 0x28: case 0x2c: case 0x30: case 0x34: case 0x38:
@@ -243,7 +400,14 @@ uint32_t RTGPort(uint32_t offset, int size, int write, uint32_t value)
                     last = t1;
                 }
 #else
+#if PI5_TRANSFER_TRACE
+                uint32_t started = tr_now();
+#endif
                 draw_ok = drawing(value);
+#if PI5_TRANSFER_TRACE
+                xfer.draws++; xfer.draw_ticks += tr_now()-started;
+                if (xfer.step && value<=4) xfer.stats[7+value]++;
+#endif
 #endif
                 /* a sign of life in the log: at 1, 2, 4, ... operations */
                 if (draw_ok && !(count & (count + 1)))
@@ -300,6 +464,26 @@ uint32_t RTGPort(uint32_t offset, int size, int write, uint32_t value)
         case 0x88: return RTG_CLUT_ID;
         case 0x50:
             if (write) { query_selector = value; }
+#if PI5_TRANSFER_TRACE
+            if (!write && (query_selector==0x7504 || query_selector==0x7505)) {
+                stream_rows = query_selector & 1;
+                return stream_rows;
+            }
+            if (!write && ((query_selector>=TR_ID && query_selector<=TR_RATE) ||
+                           (query_selector>=0x7510 && query_selector<0x751c) ||
+                           (query_selector>=TR_DATA && query_selector<TR_DATA+TR_ROWS*TR_WIDTH))) {
+                uint64_t hz;
+                __asm__ volatile("mrs %0, CNTFRQ_EL0":"=r"(hz));
+                return tr_read(&xfer,query_selector,hz);
+            }
+#endif
+
+#if PI5_MMU_PROFILE
+            if (query_selector >= 0x7400 && query_selector <= 0x7480) {
+                extern uint32_t pi5_mmu_query(unsigned);
+                return write ? 0 : pi5_mmu_query(query_selector);
+            }
+#endif
 #if PPC_V3D
             return rtg3dV3dQuery(query_selector);
 #else
@@ -311,6 +495,12 @@ uint32_t RTGPort(uint32_t offset, int size, int write, uint32_t value)
 
 void RTGReset(void)
 {
+#if PI5_GEO
+    geoStatus = GEO_NONE;
+#endif
+#if PI5_RTG
+    pi5_rtg_stop();
+#endif
 #if PPC_BOARD && PPC_PAULA_HDMI
     paulaHdmiGuestDisplay(0);
 #endif
@@ -332,6 +522,26 @@ static uint64_t now_us(void)
     asm volatile("mrs %0, CNTFRQ_EL0" : "=r"(freq));
     return count / (freq / 1000000);
 }
+
+#ifdef BCM2712
+/* Board port 0x0600 (Pi 5): SoC temperature and the Active Cooler, read only. The offsets are those the RTG port
+   used before the ports of both Pis were brought into one map; the RTG port keeps 0x80..0x88 for the palette. */
+uint32_t Pi5SensorPort(uint32_t offset, int size, int write)
+{
+    if (size != 4 || write) return 0;
+    switch (offset & 0xfc) {
+        case 0x00: return 0x53454e53u;                          /* SENS */
+        case 0x60: return 0x54454d50u;                          /* TEMP */
+        case 0x64: return (uint32_t)bcm2712_temp_mc();
+        case 0x68: return 0x5046414eu;                          /* PFAN */
+        case 0x6c: case 0x70: case 0x74: case 0x78: case 0x7c:
+        case 0x80: case 0x84: case 0x88: case 0x8c: case 0x90:
+        case 0x94: case 0x98: case 0x9c:
+            return bcm2712_fan_info(offset & 0xfc);
+    }
+    return 0;
+}
+#endif
 
 /*
     Remote console (screenshot without the guest): pixels of what is on the screen, read from the guest's video
@@ -377,12 +587,15 @@ uint32_t RTGShot(uint32_t y, uint32_t x, uint32_t count, uint32_t step, uint8_t 
 /* On the core of the 68k while it is held. 0: nothing to show, the caller may sleep */
 int RTGFrame(void)
 {
+#if !PI5_RTG
     static struct view shown;
     static uint8_t *fb;
     static uint32_t fb_pitch;
+    uint32_t width, height, row;
+#endif
     static uint64_t next;
     struct view v;
-    uint32_t s, width, height, row;
+    uint32_t s;
     uint64_t start;
 
     do {
@@ -390,12 +603,23 @@ int RTGFrame(void)
         v = active;
     } while ((s & 1) || s != seq);
 
-    if (!v.enable)
+    if (!v.enable) {
+#if PI5_RTG
+        pi5_rtg_stop();
+#endif
         return 0;
+    }
     start = now_us();
     if (start < next)
         return 1;
 
+#if PI5_RTG
+    const struct Pi5View view = { v.size >> 16, v.size & 0xffff, v.depth, v.pitch, v.offset, palette565 };
+    pi5_rtg_frame(&view, pages);
+#if PI5_PAULA
+    if (v.pitch && v.size) pi5PaulaDisplay();
+#endif
+#else
     width = v.size >> 16;
     height = v.size & 0xffff;
     row = width * (v.depth / 8);                /* bytes of a row of the guest */
@@ -447,6 +671,7 @@ int RTGFrame(void)
         }
     }
 
+#endif
     /* 60 frames a second at most, and no more than half of the time of this core */
     s = now_us() - start;
 #if PPC_IRQ_LAT

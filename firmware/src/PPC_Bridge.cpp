@@ -37,6 +37,9 @@ extern "C" bool PPCMMUPhysAccess(uint32_t pa, int size, int write, uint64_t *val
 /* The board model (src/boards/blizzardppc.c) takes the place of the emulator: the words are in its own page */
 extern "C" uint32_t bppc_page[];
 extern "C" uint32_t BPPCBus(uint32_t addr, int size, int write, uint32_t value);
+#if PPC_V3D_PREPARE
+extern "C" void BPPCPrepareGraphics(void);
+#endif
 static volatile uint32_t * const br = bppc_page;
 #else
 static volatile uint32_t * const br = (volatile uint32_t *)(0xffffff9000000000ULL + BRIDGE_BASE);
@@ -350,13 +353,36 @@ void PPCBridgeEvents(struct PPCState *ctx)
                 ctx->HID1 = get(BR_HID1);
                 ctx->INT.FAULT = 0;
                 ctx->INT.MMU = 0;
+#if PPC_VIRTUAL_DEC
+                __asm__ volatile("msr CNTP_CTL_EL0, xzr; isb" ::: "memory");
+                ctx->dec = {};
+#endif
                 ctx->INT.DEC = 0;
                 PPCMMUReset(ctx, true);
+#if PPC_V3D_PREPARE
+                // The board has released reset and the guest DEC is disarmed.
+                // Keep the 3D port's existing error handling and lazy fallback.
+                static bool prepared;
+                if (!prepared) {
+                    prepared = true;
+                    BPPCPrepareGraphics();
+                }
+#endif
                 kprintf("[PPC] Reset\n");
             }
         }
 
+#if PPC_IRQ_TIMING
+        const uint64_t edge = __atomic_load_n(&ppc_ext_edge, __ATOMIC_ACQUIRE);
+#endif
         ctx->INT.EXT = get(BR_EXT_IRQ) ? 1 : 0;
+#if PPC_IRQ_TIMING
+        ppc_ext_observed = ctx->INT.EXT && edge == __atomic_load_n(&ppc_ext_edge, __ATOMIC_ACQUIRE) ? edge : 0;
+#if PPC_IRQ_SPANS
+        if (ppc_ext_observed && ppc_ext_observed != ppc_irq_ext.seen_origin)
+            ppcIrqSeen(&ppc_irq_ext, ppc_ext_observed, ppcIrqClock(), PPC_IRQ_BRIDGE);
+#endif
+#endif
 #if PPC_PERF && PPC_BOARD
         if (ctx->INT.EXT) SDWakeObserved(ctx->PC, ctx->MSR);
 #endif
@@ -446,7 +472,7 @@ void PPCBridgeEvents(struct PPCState *ctx)
     } while (PPCBridgeEventPending());
 }
 
-void PPCBridgeInit()
+void PPCBridgeInit([[maybe_unused]] struct PPCState *ctx)
 {
 #if !PPC_BOARD
     /* The shared file is the whole RAM of this machine; the firmware memory map lists the first part only */
@@ -454,6 +480,10 @@ void PPCBridgeInit()
 #endif
 
     seen_event = get(BR_EVENT_SEQ) - 1;
+#if PPC_BRIDGE_LOOP_POLL
+    ctx->bridge_seq = &br[BR_EVENT_SEQ];
+    ctx->bridge_seen_raw = LE32(seen_event);
+#endif
     seen_map = get(BR_MAP_SEQ) - 2;
     seen_reset = get(BR_RESET_SEQ) - 1;
     seen_dump = get(BR_DUMP_SEQ);
@@ -468,7 +498,14 @@ void PPCBridgeInit()
 static uint32_t access(uint32_t addr, int size, int write, uint32_t value)
 {
 #if PPC_BOARD
+#if PPC_IRQ_SPANS
+    const uint64_t start = ppcSpanStart();
+    const uint32_t result = BPPCBus(addr, size, write, value);
+    ppcSpanEnd(start, write ? PPC_SPAN_WRITE : PPC_SPAN_READ, addr);
+    return result;
+#else
     return BPPCBus(addr, size, write, value);
+#endif
 #endif
     put(BR_REQ_ADDR, addr);
     put(BR_REQ_SIZE, size);

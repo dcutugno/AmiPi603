@@ -37,21 +37,7 @@ if(PPC_HDMI_AUDIO)
     add_compile_definitions(PPC_HDMI_AUDIO=1)
 endif()
 
-include(ExternalProject)
-
-set(PPC_ROM_HEADER ${CMAKE_BINARY_DIR}/include/ppc_rom.h)
-
-ExternalProject_Add(
-    ppc_rom
-    SOURCE_DIR ${CMAKE_SOURCE_DIR}/src/ppc
-    CMAKE_ARGS 
-        -DCMAKE_TOOLCHAIN_FILE=${CMAKE_CURRENT_SOURCE_DIR}/toolchains/ppc-linux-gnu.cmake 
-        -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/include
-    BUILD_IN_SOURCE 0
-    BUILD_ALWAYS TRUE
-    INSTALL_COMMAND "" 
-    BYPRODUCTS ${PPC_ROM_HEADER}
-)
+option(ENABLE_SWD_68K "Enable optional 68k SWD debug/automation agent (BCM2712)" OFF)
 
 include(cmake/verstring.cmake)
 include(cmake/firmware_download.cmake)
@@ -65,11 +51,20 @@ get_verstring(VERSTRING)
 get_git_sha(GIT_SHA)
 
 set(CMAKE_C_EXTENSIONS ON)
-set(CMAKE_C_STANDARD 23)
+if (CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_COMPILER_VERSION VERSION_LESS 13.0)
+    set(CMAKE_C_STANDARD 11)
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -include stdbool.h -Dstatic_assert=_Static_assert")
+else()
+    set(CMAKE_C_STANDARD 23)
+endif()
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 set(CMAKE_CXX_EXTENSIONS ON)
-set(CMAKE_CXX_STANDARD 23)
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 13.0)
+    set(CMAKE_CXX_STANDARD 20)
+else()
+    set(CMAKE_CXX_STANDARD 23)
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Preserve flags used by Emu68 m68k and PPC context
@@ -95,7 +90,7 @@ set(M68K_SAVED_TEMPS
          -fcall-saved-x8 -fcall-saved-x9 -fcall-saved-x10 -fcall-saved-x11"
 )
 
-set(SUPPORTED_TARGETS "raspi64" "pbpro" "rockpro64" "virt")
+set(SUPPORTED_TARGETS "raspi64" "bcm2712" "pbpro" "rockpro64" "virt")
 set(TARGET "raspi64" CACHE STRING "One of target machines: ${SUPPORTED_TARGETS}")
 set_property(CACHE TARGET PROPERTY STRINGS ${SUPPORTED_TARGETS})
 
@@ -348,6 +343,47 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
             install(FILES ${CMAKE_SOURCE_DIR}/scripts/config.txt DESTINATION .)
         endif()
         add_compile_definitions(RASPI)
+    elseif(${TARGET} STREQUAL "bcm2712")
+        list(APPEND TARGET_FILES
+            src/bcm2712/support_bcm2712.c
+            src/bcm2712/ppc_ethernet.c
+            src/bcm2712/ppc_usb_probe.c
+            src/bcm2712/ppc_usb.c
+            src/raspi/topaz.c
+        )
+        set_source_files_properties(src/bcm2712/ppc_usb.c src/usb/usb_xhci.c
+            src/usb/usb_storage.c src/usb/usb_port.c
+            PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only;-fno-builtin")
+        include_directories(src/bcm2712)
+        list(APPEND TARGET_FILES src/raspi/paula_model.c src/raspi/paula_filter.c)
+        set_source_files_properties(src/raspi/paula_model.c src/raspi/paula_filter.c
+            PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only;-fno-builtin")
+        list(APPEND TARGET_FILES src/bcm2712/pi5_pcm.c src/raspi/hdmi_audio_signal.c)
+        set_source_files_properties(src/bcm2712/pi5_pcm.c src/raspi/hdmi_audio_signal.c
+            PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only;-fno-builtin")
+        list(APPEND TARGET_FILES src/bcm2712/v3d71.c src/raspi/v3d_job.c
+             src/raspi/v3d_encode.c src/raspi/v3d_scene.c)
+        set_source_files_properties(src/bcm2712/v3d71.c src/boards/rtg3d_v3d.c
+            src/raspi/v3d_job.c src/raspi/v3d_scene.c src/raspi/v3d_encode.c
+            PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only;-fno-builtin")
+        if(${VARIANT} STREQUAL "pistorm")
+            list(APPEND TARGET_FILES
+                src/pistorm/ps_bcm2712_efinix.c
+            )
+            file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/include)
+            bin_to_header(${CMAKE_SOURCE_DIR}/firmware/pistorm/firmware_ps32_bcm2712.bin.gz)
+            configure_file(scripts/config_pistorm.txt scripts/config.txt @ONLY)
+            install(FILES ${CMAKE_BINARY_DIR}/Emu68.img.gz DESTINATION . RENAME Emu68-${TARGET}-${VARIANT}.gz)
+            install(FILES ${CMAKE_BINARY_DIR}/scripts/config.txt DESTINATION .)
+        else()
+            install(FILES ${CMAKE_BINARY_DIR}/Emu68.img.gz DESTINATION .)
+            install(FILES ${CMAKE_SOURCE_DIR}/scripts/config.txt DESTINATION .)
+        endif()
+        add_compile_definitions(RASPI BCM2712)
+        if(ENABLE_SWD_68K)
+            message("-- Enabling optional SWD_68K debug agent")
+            add_compile_definitions(SWD_68K)
+        endif()
     elseif(${TARGET} STREQUAL "pbpro")
         list(APPEND TARGET_FILES
             src/pine64/start_pbpro.c
@@ -372,14 +408,23 @@ endif()
 if (${VARIANT} IN_LIST SUPPORTED_VARIANTS)
     message("-- Selected variant: ${VARIANT}")
     if(${VARIANT} STREQUAL "pistorm" OR ${VARIANT} STREQUAL "pistorm-classic")
-        if(${TARGET} STREQUAL "raspi64")
+        if(${TARGET} STREQUAL "raspi64" OR ${TARGET} STREQUAL "bcm2712")
             add_compile_definitions(PISTORM_ANY_MODEL)
             if(${VARIANT} STREQUAL "pistorm")
                 add_compile_definitions(PISTORM)
-                list(APPEND BASE_FILES
-                    src/pistorm/ps_protocol.c
-                )
+                if(${TARGET} STREQUAL "bcm2712")
+                    list(APPEND BASE_FILES
+                        src/pistorm/ps_bcm2712_protocol.c
+                    )
+                else()
+                    list(APPEND BASE_FILES
+                        src/pistorm/ps_protocol.c
+                    )
+                endif()
             else()
+                if(${TARGET} STREQUAL "bcm2712")
+                    message(FATAL_ERROR "PiStorm Classic variant is only supported on raspi64 target.")
+                endif()
                 add_compile_definitions(PISTORM_CLASSIC)
                 list(APPEND BASE_FILES
                     src/pistorm/ps_classic_protocol.c
@@ -393,17 +438,21 @@ if (${VARIANT} IN_LIST SUPPORTED_VARIANTS)
                 )
             endif()
             include_directories(src/pistorm)
+            if(NOT ${TARGET} STREQUAL "bcm2712")
+                list(APPEND BASE_FILES
+                    src/usb/usb_pcie.c
+                    src/usb/usb_dt.c
+                    src/usb/usb_diag.c
+                    src/usb/usb_mailbox.c
+                    src/usb/usb_pi.c
+                )
+            endif()
             list(APPEND BASE_FILES
                 src/boards/z2ram.c
                 src/boards/emu68rom.c
                 src/boards/blizzardppc.c
-                src/usb/usb_pcie.c
                 src/usb/usb_xhci.c
                 src/usb/usb_storage.c
-                src/usb/usb_dt.c
-                src/usb/usb_diag.c
-                src/usb/usb_mailbox.c
-                src/usb/usb_pi.c
                 src/usb/usb_port.c
                 src/boards/sdcard.c
                 src/boards/rtg.c
@@ -482,11 +531,17 @@ target_compile_options(Emu68.elf
 add_custom_command(
     TARGET Emu68.elf POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -v -O binary "${CMAKE_BINARY_DIR}/Emu68.elf" "${CMAKE_BINARY_DIR}/Emu68.img"
-    COMMAND ${GZIP} -f "${CMAKE_BINARY_DIR}/Emu68.img"
+    COMMAND ${GZIP} -k -f "${CMAKE_BINARY_DIR}/Emu68.img"
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-add_dependencies(Emu68.elf ppc_rom)
+if(${TARGET} STREQUAL "bcm2712" AND ${VARIANT} STREQUAL "pistorm")
+    add_dependencies(Emu68.elf firmware_ps32_bcm2712.bin.gz_header)
+endif()
+# The PiStorm FPGA images are included by start.c; build their headers first (the ppc_rom step used to order this)
+if(${TARGET} STREQUAL "raspi64" AND ${VARIANT} STREQUAL "pistorm")
+    add_dependencies(Emu68.elf firmware_ps16.bin.gz_header firmware_ps32.bin.gz_header)
+endif()
 
 add_subdirectory(external)
 
@@ -501,6 +556,13 @@ target_compile_definitions(Emu68.elf PRIVATE
 if(ENABLE_DISASM)
     target_compile_definitions(Emu68.elf PRIVATE EMU68_ENABLE_DISASM=1)
     target_link_libraries(Emu68.elf capstone_static)
+endif()
+
+# Before generating the version.h file, check if the patch version is empty and set it to 0 if it is
+if("${CMAKE_PROJECT_VERSION_PATCH}" STREQUAL "")
+    set(EMU68_VERSION_PATCH 0)
+else()
+    set(EMU68_VERSION_PATCH ${CMAKE_PROJECT_VERSION_PATCH})
 endif()
 
 configure_file(include/version.h.in include/version.h @ONLY)

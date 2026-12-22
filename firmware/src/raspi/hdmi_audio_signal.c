@@ -6,7 +6,7 @@
 // Independent arithmetic and wire-format implementation; hardware facts are
 // listed in Drivers/PaulaHDMI/STAGE-B.md. No GPL implementation is incorporated.
 #include "config.h"
-#if (PPC_BOARD && PPC_HDMI_AUDIO) || defined(HDMI_AUDIO_HOST_TEST)
+#if PI5_PCM || (PPC_BOARD && PPC_HDMI_AUDIO) || defined(HDMI_AUDIO_HOST_TEST)
 #include "hdmi_audio_signal.h"
 
 int hdmiAudioAcr(uint32_t pixel_hz, uint32_t* n, uint32_t* cts)

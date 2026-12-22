@@ -1312,6 +1312,7 @@ static void stage4_tests(void)
     }
     puts("group 26b: failed first read after the high-speed switch falls back to 25 MHz during init");
 
+#ifndef BCM2712   /* Pi 4 only: the Pi 5 has a fixed SD source and no mailbox (PI5_SD_CLOCK) */
     /* 26c. The 68k brcm-emmc.device retunes EMMC2 from 100 to 250 MHz after SDInit sampled it; the divider
        must come from the rate at takeover (0.1.0-0.2.1 ran the card 2.5 times too fast: AmiPi603 issue #1). */
     fresh(1); model_base_clock = 250000000; init();
@@ -1334,6 +1335,7 @@ static void stage4_tests(void)
           && clock_hz(reg_c1) <= (SD_HIGH_SPEED ? SD_HS_HZ : 25000000u));
     clock_refreshed = 0;
     puts("group 26c: EMMC2 clock re-read at takeover, busy mailbox fallback");
+#endif
 
     /* 27. Command/R1 errors and software silence are not controller data faults. */
     for (int kind = 0; kind < 4; kind++) {

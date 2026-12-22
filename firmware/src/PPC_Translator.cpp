@@ -25,6 +25,9 @@
 #include "disasm.h"
 #include "DuffCopy.h"
 #include "config.h"
+#if PI5_TRANSFER_TRACE
+#include <emu68/ppc/transfer_trace.h>
+#endif
 #include "support.h"
 #include "tlsf.h"
 #include "spinlock.h"
@@ -42,6 +45,10 @@
 #endif
 
 namespace Emu68::PPC {
+
+#if PPC_FAST_INDIRECT_ACTIVE && PPC_SHARE_CTR_EXIT
+static constexpr uint32_t FIXUP_CTR_EXIT = 0x435452;
+#endif
 
 register uint32_t PC __asm__("w18");
 register void (*ARMCode)() __asm__("x12");
@@ -479,8 +486,17 @@ static __used__ int EMIT_bcx(PPCTranslatorContext *tc, uint32_t opcode)
             tc->emitAddImmediate(REG_PC, pc_adj);
         }
 
-        /* Insert local exit */
-        tc->emitLocalExit(1);
+        /* A relative bdnz back to the unit start always falls through to the
+           same PC in each copy. Preserve the individual register flush and
+           instruction count. Only the dispatch after them can be shared. */
+        bool share = false;
+#if PPC_FAST_INDIRECT_ACTIVE && PPC_SHARE_CTR_EXIT
+        share = tc->tc_StreamBranch && (opcode & 0xffff8003u) == 0x42008000u
+                && !tc->tc_ForceCExit && fastIndirectEntry();
+        if (share)
+            fixup_type = FIXUP_CTR_EXIT;
+#endif
+        tc->emitLocalExit(1, share);
         
         uint32_t *exit_code_end = tc->restore();
         tc->tc_CodePtr = exit_code_end;
@@ -1574,6 +1590,12 @@ done:
         /* An instruction the translator does not know may be a gap in the fork, or a program asking whether the
            CPU has a feature (GfxBench2D does before its first copy). Printing it with the state of the MMU holds
            the PPC for tens of ms on the serial port, so only with debugging on. The exception is the same. */
+#if PI5_TRANSFER_TRACE
+        if (xfer.step) {
+            unsigned k=xfer.stats[0]++;
+            if (k<2) xfer.stats[1+k]=opcode>>26;
+        }
+#endif
         if (globalDebug() > 0) {
             kprintf("[PPC] Illegal instruction %08x at %08x\n", opcode, (uint32_t)(uintptr_t)tc->getPC());
             PPCMMUDescribe(GET_HOST_CTX(), (uint32_t)(uintptr_t)tc->getPC());
@@ -1754,6 +1776,11 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
 #if PPC_STREAM_UNROLL
         if (!inner_loop_length)
             stream.observe(local_translator.tc_InsnCount, *in_code);
+#if PPC_FAST_INDIRECT_ACTIVE && PPC_SHARE_CTR_EXIT
+        // Only the recognized word streams. Do not share exits of arbitrary
+        // counted loops (e.g. control paths containing calls or MMU operations).
+        local_translator.tc_StreamBranch = stream.matches();
+#endif
 #endif
 #if PPC_BRIDGE && PPC_BRIDGE_IDLE_EXIT
         loop_memory |= faultable;
@@ -2031,6 +2058,9 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
 
     /* Get all exit entries and append them here */
     struct ExitBlock *eb = nullptr;
+#if PPC_FAST_INDIRECT_ACTIVE && PPC_SHARE_CTR_EXIT
+    uint32_t *ctrDispatch = nullptr;
+#endif
     //int exit_num = 0;
     while ((eb = exitList.remHead()))
     {
@@ -2041,6 +2071,19 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
         {
             local_translator.emit(eb->eb_ARMCode[i]);
         }
+
+#if PPC_FAST_INDIRECT_ACTIVE && PPC_SHARE_CTR_EXIT
+        // Resolve after relocation. The first exit owns the PC-relative memo.
+        if (eb->eb_FixupCount == 1 && eb->eb_Fixup[0].type == FIXUP_CTR_EXIT) {
+            eb->eb_Fixup[0].type = FIXUP_BCC;
+            if (ctrDispatch) {
+                local_translator.emit(b(ctrDispatch - local_translator.tc_CodePtr));
+            } else {
+                ctrDispatch = local_translator.tc_CodePtr;
+                local_translator.emitUnitExit();
+            }
+        }
+#endif
 
         for (uint32_t i=0; i < eb->eb_FixupCount; i++)
         {

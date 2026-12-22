@@ -35,6 +35,18 @@
       "revision": "511dd35ba1fa3e263b3a142e489200ea8d513fed",
       "path": "boot/COPYING.linux",
       "sha256": "af8067302947c01fd9eee72befa54c7e3ef8a48fecde7fd71277f2290b2bf0f7"
+    },
+    "bcm2712-rpi-5-b.dtb": {
+      "repository": "raspberrypi/firmware",
+      "revision": "dcca4969e53d2a25e688f0f228a09486786d54c0",
+      "path": "boot/bcm2712-rpi-5-b.dtb",
+      "sha256": "03ce4742452ad52e3e8ec2259a0c705b496970e2b75e6e0b4e5446475ea1b926"
+    },
+    "bcm2712d0-rpi-5-b.dtb": {
+      "repository": "raspberrypi/firmware",
+      "revision": "dcca4969e53d2a25e688f0f228a09486786d54c0",
+      "path": "boot/bcm2712d0-rpi-5-b.dtb",
+      "sha256": "d01e2104a8b747e99e310bfb22aeac8100e3b98df29951b296b5cdc2e95afb53"
     }
   },
   "wifi": {

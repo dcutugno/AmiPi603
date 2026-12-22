@@ -7,6 +7,9 @@
 #if (PPC_BOARD && PPC_V3D) || defined(V3D_HOST_TEST)
 #include "rtg3d_v3d.h"
 #include "rtg3d_stencil.h"
+#if PI5_V3D
+#include "../bcm2712/v71_bin.h"
+#endif
 #include "../raspi/v3d_direct.h"
 // Avoid support.h/RegLock.h NEON declarations in this general-register-only translation unit.
 extern void kprintf(const char* format, ...);
@@ -38,6 +41,16 @@ static uint64_t counters[16]; // jobs, draws, triangles, flushes, copies, build,
 enum FlushReason { FENCE, TARGET, TEXTURE, CAPACITY, CLEAR, STENCIL };
 // buffers, bytes, deferred buffers/ticks, unrelated texture deferrals, empty flushes, six forced reasons.
 static uint64_t submission[12];
+#if PI5_V3D
+static uint32_t channel_float[256];
+static unsigned rendered_records;
+#if PI5_QPU_GEO
+static unsigned bin_overlap, overlapped_jobs;
+#endif
+#if PI5_TILE_IO
+static uint32_t tile_stats[3]; // scheduled supertiles, full grid, jobs omitting D32F
+#endif
+#endif
 static void submitCount(unsigned i, uint64_t n) { __atomic_fetch_add(&submission[i], n, __ATOMIC_RELAXED); }
 static uint64_t unsupported[RTG3D_STENCIL_IO + 1];
 struct GpuBox { unsigned x0, y0, x1, y1; };
@@ -50,10 +63,39 @@ static unsigned boxArea(struct GpuBox b)
 {
     return b.x1 > b.x0 && b.y1 > b.y0 ? (b.x1 - b.x0) * (b.y1 - b.y0) : 0;
 }
-// one enclosing rectangle per job; gaps between separate draws remain inside the transfer.
+#if PI5_V3D && PI5_SPARSE_COLOR
+/* Keep the enclosing rectangle for V3D cache maintenance. Each bit narrows
+ * guest transfers to a conservative 16x4 region inside that rectangle.
+ * The table lives for one pending job, including all its command buffers. */
+_Static_assert(RTG3D_MAX_WIDTH <= 2048, "two span words per row");
+static uint64_t color_spans[(RTG3D_MAX_HEIGHT + 3) / 4][2];
+static void markColor(struct GpuBox b)
+{
+    unsigned left = b.x0 / 16, right = (b.x1 - 1) / 16;
+    uint64_t first = UINT64_MAX << (left & 63);
+    uint64_t last = UINT64_MAX >> (63 - (right & 63));
+    uint64_t lo = left >= 64 ? 0 : right >= 64 ? first : first & last;
+    uint64_t hi = right < 64 ? 0 : left < 64 ? last : first & last;
+    for (unsigned y = b.y0 / 4; y <= (b.y1 - 1) / 4; y++) {
+        color_spans[y][0] |= lo;
+        color_spans[y][1] |= hi;
+    }
+}
+#endif
+
 static void dirtyBox(struct GpuBox b)
 {
     if (!boxArea(b)) { return; }
+#if PI5_V3D && PI5_TILE_IO
+    _Static_assert(RTG3D_MAX_WIDTH <= 16*128 && RTG3D_MAX_HEIGHT <= 9*128, "supertile grid");
+    if (!job.clear) {
+        unsigned mask = (2u << ((b.x1 - 1) / 128)) - (1u << (b.x0 / 128));
+        for (unsigned y = b.y0 / 128; y <= (b.y1 - 1) / 128; y++) { job.coverage[y] |= mask; }
+    }
+#endif
+#if PI5_V3D && PI5_SPARSE_COLOR
+    if (!(job.clear & 1)) { markColor(b); }
+#endif
     if (!boxArea(dirty)) { dirty = b; return; }
     if (b.x0 < dirty.x0) { dirty.x0 = b.x0; }
     if (b.y0 < dirty.y0) { dirty.y0 = b.y0; }
@@ -88,6 +130,7 @@ static unsigned word(const uint8_t* p)
 }
 static unsigned min(unsigned a, unsigned b) { return a < b ? a : b; }
 
+static unsigned dispatch(void);
 static unsigned worker(unsigned op)
 {
     if (poisoned) { return RTG3D_GPU_ERROR; }
@@ -116,9 +159,18 @@ static unsigned worker(unsigned op)
     v3d_guest_io.color_y = dirty.y0;
     v3d_guest_io.color_w = dirty.x1 - dirty.x0;
     v3d_guest_io.color_h = dirty.y1 - dirty.y0;
+    return dispatch();
+}
+
+static unsigned dispatch(void)
+{
     __atomic_store_n(&v3d_guest_io.request, 1, __ATOMIC_RELEASE);
 #ifndef V3D_HOST_TEST
+#if PI5_V3D
+    v3dGuestService(); // The PPC core owns the Pi 5 command queues synchronously.
+#else
     __asm__ volatile("sev" ::: "memory");
+#endif
 #endif
     uint64_t frequency;
 #ifdef V3D_HOST_TEST
@@ -142,7 +194,17 @@ static unsigned worker(unsigned op)
     }
     unsigned result = v3d_guest_io.result;
     __atomic_store_n(&v3d_guest_io.request, 0, __ATOMIC_RELEASE);
-    if (result) { count(8, 1); }
+    if (result) {
+#if PI5_V3D
+        /* Report a discarded batch, but allow a new target after a confirmed drain. */
+        if (result == V71_DRAINED) return RTG3D_GPU_ERROR;
+        /* Pi 5 service faults are terminal. Do not prepare any subsequent
+         * 2D or 3D commands in memory that may still belong to the GPU. */
+        __atomic_store_n(&v3d_guest_io.abandoned, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&poisoned, 1, __ATOMIC_RELEASE);
+#endif
+        count(8, 1);
+    }
     return result;
 }
 
@@ -171,10 +233,27 @@ static unsigned initialize(void)
     if (error) { return error; }
     cpu = (struct GpuCpu*)v3d_guest_io.cpu;
     zeroBytes(cpu, sizeof(*cpu));
+#if PI5_V3D
+    for (unsigned i = 0; i < 256; i++) { channel_float[i] = v3dFloatRatio(i, 255); }
+#endif
     defaultState();
     ready = 1;
     return 0;
 }
+
+#if PPC_V3D_PREPARE
+// Called by the PPC core before guest execution. No commands, guest
+// addresses or framebuffer mappings are needed to prepare the private arena.
+unsigned rtg3dV3dPrepare(void)
+{
+    unsigned expected = 0;
+    if (!__atomic_compare_exchange_n(&active, &expected, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        return RTG3D_BUSY;
+    const unsigned result = initialize();
+    __atomic_store_n(&active, 0, __ATOMIC_RELEASE);
+    return result;
+}
+#endif
 
 static unsigned copyGuest(uint8_t* dst, unsigned ea, unsigned bytes)
 {
@@ -233,24 +312,62 @@ static void copyRow(uint8_t* dst, const uint8_t* src, unsigned bytes, int swap_5
     for (unsigned i = 0; i < bytes; i++) { dst[i] = src[i]; }
 }
 
+static inline void transferRow(int store, unsigned bpp, unsigned y, unsigned left, unsigned right)
+{
+    unsigned bytes = (right - left) * bpp;
+    unsigned offset = target.offset + y * target.pitch + left * bpp;
+    uint8_t* own = v3d_guest_io.arena + y * job.pitch + left * bpp;
+    for (unsigned done = 0; done < bytes;) {
+        unsigned n = min(bytes - done, 4096 - ((offset + done) & 4095));
+        uint8_t* guest = cpu->video[(offset + done) / 4096] + ((offset + done) & 4095);
+        copyRow(store ? guest : own + done, store ? own + done : guest, n,
+                target.format == RTG3D_TARGET_RGB565_BE);
+        done += n;
+    }
+}
+
+#if PI5_V3D && PI5_SPARSE_COLOR
+static unsigned transferSpans(int store, unsigned bpp)
+{
+    unsigned pixels = 0;
+    for (unsigned y = dirty.y0; y < dirty.y1; y++) {
+        AUDIO_YIELD();
+        for (unsigned half = 0; half < 2; half++) {
+            uint64_t bits = color_spans[y / 4][half];
+            while (bits) {
+                unsigned lo = __builtin_ctzll(bits);
+                uint64_t outside = ~bits & (UINT64_MAX << lo);
+                unsigned hi = outside ? __builtin_ctzll(outside) : 64;
+                unsigned left = half * 1024 + lo * 16;
+                unsigned right = min(dirty.x1, half * 1024 + hi * 16);
+                if (left < dirty.x0) { left = dirty.x0; }
+                transferRow(store, bpp, y, left, right);
+                pixels += right - left;
+                bits = outside ? bits & (UINT64_MAX << hi) : 0;
+            }
+        }
+    }
+    return pixels;
+}
+#endif
+
 static void transferTarget(int store)
 {
     uint64_t start = gpuTicks();
     unsigned bpp = target.format == RTG3D_BGRA8 ? 4 : 2;
-    unsigned row_bytes = (dirty.x1 - dirty.x0) * bpp;
-    for (unsigned y = dirty.y0; y < dirty.y1; y++) {
-        AUDIO_YIELD();
-        unsigned offset = target.offset + y * target.pitch + dirty.x0 * bpp;
-        uint8_t* own = v3d_guest_io.arena + y * job.pitch + dirty.x0 * bpp;
-        for (unsigned done = 0; done < row_bytes;) {
-            unsigned n = min(row_bytes - done, 4096 - ((offset + done) & 4095));
-            uint8_t* guest = cpu->video[(offset + done) / 4096] + ((offset + done) & 4095);
-            copyRow(store ? guest : own + done, store ? own + done : guest, n,
-                    target.format == RTG3D_TARGET_RGB565_BE);
-            done += n;
+    unsigned pixels = boxArea(dirty);
+#if PI5_V3D && PI5_SPARSE_COLOR
+    if (!(job.clear & 1) && pixels >= 65536) {
+        pixels = transferSpans(store, bpp);
+    } else
+#endif
+    {
+        for (unsigned y = dirty.y0; y < dirty.y1; y++) {
+            AUDIO_YIELD();
+            transferRow(store, bpp, y, dirty.x0, dirty.x1);
         }
     }
-    count(store ? 14 : 13, boxArea(dirty));
+    count(store ? 14 : 13, pixels);
     count(9, gpuTicks() - start);
     if (store) { count(4, 1); }
     // Guest pages stay on core 3; timeout/late worker can only access the private arena.
@@ -268,8 +385,14 @@ static unsigned beginJob(void)
     job.pitch = ((target.width + 63) & ~63u) * (target.format == RTG3D_BGRA8 ? 4 : 2);
     zeroBytes(cpu->referenced, sizeof(cpu->referenced));
     zeroBytes(&dirty, sizeof(dirty));
+#if PI5_V3D && PI5_SPARSE_COLOR
+    zeroBytes(color_spans, sizeof(color_spans));
+#endif
     zeroBytes(&first_color_clear, sizeof(first_color_clear));
     color_touched = 0; clear_count = guest_draws = last_clear = 0;
+#if PI5_QPU_GEO
+    bin_overlap = 0;
+#endif
     uint64_t start = gpuTicks();
     v3dJobStart(v3d_guest_io.arena, &job);
     count(5, gpuTicks() - start);
@@ -339,13 +462,31 @@ static unsigned flush(unsigned reason)
         job.direct_address = V3D_DIRECT_VA + (target.offset & 4095);
         job.pitch = target.pitch;
     }
-    if (!skip && !direct) { transferTarget(0); }
+    if (!skip && !direct) {
+#if PI5_QPU_GEO
+        if (bin_overlap && job.draws) v3d_guest_io.import_color = transferTarget;
+        else
+#endif
+        transferTarget(0);
+    }
     uint64_t start = gpuTicks();
     v3dJobFinish(v3d_guest_io.arena, &job);
     count(5, gpuTicks() - start);
     error = worker(2);
+#if PI5_QPU_GEO
+    if (v3d_guest_io.import_color && !error) overlapped_jobs++;
+    v3d_guest_io.import_color = 0;
+#endif
     if (!error) {
         job.code_dirty = 0;
+#if PI5_V3D
+        rendered_records += job.draws;
+#if PI5_TILE_IO
+        tile_stats[0] += job.groups_sent;
+        tile_stats[1] += job.groups_total;
+        tile_stats[2] += job.z_skipped;
+#endif
+#endif
         count(0, 1);
         count(6, v3d_guest_io.bin_ticks);
         count(7, v3d_guest_io.render_ticks);
@@ -635,8 +776,27 @@ static int floatInteger(unsigned bits)
     unsigned value = ((a & 0x7fffff) | 0x800000) >> shift;
     return bits >> 31 ? -(int)value - 1 : (int)value;
 }
+#if PI5_V3D
+// All expanded vertices in one DRAW have the same material. Close the range
+// before any capacity fence. The next DRAW may change uniforms or textures.
+static void finishRange(struct V3dJobTexture tex, unsigned vertices)
+{
+    if (!vertices) { return; }
+    uint64_t start = gpuTicks();
+    v3dJobDraw(v3d_guest_io.arena, &job, state, tex, job.vertices - vertices, vertices);
+    count(5, gpuTicks() - start);
+    count(2, vertices / 3);
+}
+#endif
+
+#if PI5_QPU_GEO
+#include "pi5_qpu_geo.h"
+#endif
 static unsigned draw(const uint32_t* a, unsigned dual)
 {
+#if PI5_QPU_GEO
+    if (!dual && a[0] == GEO_DRAW_ID) return geoDraw(a);
+#endif
     if (dual != !!(state[0] & RTG3D_TEXTURE1) ||
         ((state[0] & RTG3D_COMBINE) && !(state[0] & RTG3D_TEXTURE)) ||
         (dual && !(state[0] & RTG3D_COMBINE))) { return RTG3D_BAD_VALUE; }
@@ -724,6 +884,9 @@ static unsigned draw(const uint32_t* a, unsigned dual)
     }
     work_left -= work;
     count(1, 1);
+#if PI5_V3D
+    unsigned range = 0;
+#endif
     for (unsigned t = 0; t < triangles; t++) {
         AUDIO_YIELD();
         // conservative maximum tile intersections avoids silent binner pool exhaustion.
@@ -750,6 +913,10 @@ static unsigned draw(const uint32_t* a, unsigned dual)
         if (hx < lx || hy < ly) { continue; }
         if (pending && (job.draws == G_MAX_DRAWS || job.vertices + 3 > G_MAX_VERTICES ||
                         job.pressure + pressure > 1536 * 1024)) {
+#if PI5_V3D
+            finishRange(tex, range);
+            range = 0;
+#endif
             error = flush(CAPACITY); if (error) { return error; }
         }
         error = beginJob(); if (error) { return error; }
@@ -757,7 +924,9 @@ static unsigned draw(const uint32_t* a, unsigned dual)
         dirtyBox((struct GpuBox){ lx, ly, hx + 1, hy + 1 });
         if (state[RTG3D_S_COLOR_MASK] & (target.format == RTG3D_BGRA8 ? 15 : 7)) { color_touched = 1; }
         uint64_t start = gpuTicks();
+#if !PI5_V3D
         unsigned first = job.vertices;
+#endif
         unsigned flat = word(cpu->vertices + vertexIndex(primitive,t,0,indexed) * stride + 24);
         for (unsigned c = 0; c < 3; c++) {
             const uint8_t* v = cpu->vertices + vertexIndex(primitive,t,c,indexed) * stride;
@@ -770,7 +939,11 @@ static unsigned draw(const uint32_t* a, unsigned dual)
             unsigned color = state[0] & RTG3D_GOURAUD ? word(v + 24) : flat;
             for (unsigned k = 0; k < 4; k++) {
                 unsigned shift = k == 3 ? 24 : 16 - k * 8;
+#if PI5_V3D
+                v3dStoreLe32(out + 16 + k * 4, channel_float[(color >> shift) & 255]);
+#else
                 v3dStoreLe32(out + 16 + k * 4, v3dFloatRatio((color >> shift) & 255, 255));
+#endif
             }
             v3dStoreLe32(out + 32, word(v + 16));
             v3dStoreLe32(out + 36, word(v + 20));
@@ -783,13 +956,20 @@ static unsigned draw(const uint32_t* a, unsigned dual)
                 v3dStoreLe32(out + 48, state[0] & RTG3D_PERSPECTIVE ? word(v + 40) : 0x3f800000);
             }
         }
+#if PI5_V3D
+        range += 3;
+#else
         v3dJobDraw(v3d_guest_io.arena, &job, state, tex, first, 3);
+        count(2, 1);
+#endif
         if (state[0] & RTG3D_TEXTURE) { cpu->referenced[(state[1]-1)/32] |= 1u << ((state[1]-1)&31); }
         if (dual) { cpu->referenced[(job.combine[0]-1)/32] |= 1u << ((job.combine[0]-1)&31); }
         count(5, gpuTicks() - start);
         job.pressure += pressure;
-        count(2, 1);
     }
+#if PI5_V3D
+    finishRange(tex, range);
+#endif
     return 0;
 }
 
@@ -907,6 +1087,9 @@ uint32_t rtg3dV3dExecute(uint32_t ea, uint32_t bytes, Rtg3dMap map, uint8_t* con
     __atomic_store_n(&active, 0, __ATOMIC_RELEASE);
     return error ? (index << 8) | error : 0;
 }
+#if PI5_V3D
+#include "rtg_composite.h"
+#endif
 void rtg3dV3dReset(void)
 {
     unsigned expected = 0;
@@ -925,6 +1108,36 @@ void rtg3dV3dReset(void)
 }
 uint32_t rtg3dV3dQuery(uint32_t selector)
 {
+#if PI5_V3D
+#ifndef V3D_HOST_TEST
+#if PI5_RTG_PROFILE || PI5_SCAN_AB
+    extern unsigned pi5_scan_query(unsigned);
+    if (selector >= 0x7200 && selector <= 0x7301) return pi5_scan_query(selector - 0x7200);
+#if PI5_SCAN_AB
+    if (selector >= 0x7400 && selector < 0x7500) return pi5_scan_query(selector - 0x7200);
+#endif
+#endif
+    extern unsigned v71Query(unsigned);
+    if (selector >= 0x7110 && selector < 0x7118) return v71Query(selector - 0x7100);
+    if (selector >= 0x7100 && selector < 0x7110) return v71Query(selector - 0x7100);
+#endif
+#if PI5_QPU_GEO
+    if (selector == GEO_DRAW_QUERY) return GEO_DRAW_ID;
+    if (selector == GEO_OVERLAP_CAP) return GEO_DRAW_ID;
+    if (selector == GEO_OVERLAP_QUERY) return overlapped_jobs;
+#endif
+    if (selector >= 0x7120 && selector < 0x7130) return (unsigned)counters[selector-0x7120];
+    if (selector >= 0x7130 && selector < 0x713c) return (unsigned)submission[selector-0x7130];
+    if (selector >= 0x7150 && selector < 0x715c) return comp_stats[selector-0x7150];
+#if PI5_RTG_PROFILE
+    if (selector >= 0x7160 && selector < 0x7169) return comp_phase[selector - 0x7160];
+#endif
+    if (selector == 0x7140) return rendered_records;
+    if (selector == 0x7141) return v3d_guest_io.frequency;
+#if PI5_TILE_IO
+    if (selector >= 0x7142 && selector < 0x7145) return tile_stats[selector - 0x7142];
+#endif
+#endif
     const uint32_t values[] = { RTG3D_VERSION, RTG3D_MAX_WIDTH, RTG3D_MAX_HEIGHT, RTG3D_HANDLES,
         RTG3D_MAX_TEXTURE, RTG3D_TEXTURE_BYTES, RTG3D_LEVELS, RTG3D_MAX_COMMAND_BYTES,
         RTG3D_MAX_VERTICES, RTG3D_MAX_INDICES, RTG3D_WORK_LIMIT, RTG3D_VIDEO_BYTES,

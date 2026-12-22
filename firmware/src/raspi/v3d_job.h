@@ -4,7 +4,12 @@
 #pragma once
 #include "v3d_scene.h"
 #include "rtg3d_combine.h"
+#if PI5_V3D
+#define G_COMPOSITE (36u * 1024u * 1024u)
+#define V3D_GUEST_BYTES (G_COMPOSITE + 8u * 1024u * 1024u)
+#else
 #define V3D_GUEST_BYTES (36u * 1024u * 1024u)
+#endif
 #define V3D_GUEST_VA 0x1000000u
 #define G_COLOR 0u
 #define G_DEPTH 0x800000u
@@ -22,6 +27,8 @@
 #define G_VERTEX (G_JOB + 0x80000u)
 #define G_UNIFORM (G_CODE + 16384u)
 #define G_CODE_BYTES 16512u
+#define G_GEO_CS (G_CODE + 12288u)
+#define G_GEO_VS (G_CODE + 13312u)
 #define G_FOG_CODE (G_JOB + 0x40000u)
 #define G_FOG_UNIFORM (G_JOB + 0x50000u)
 #define G_FOG_CODE_BYTES (10u * 2048u)
@@ -36,6 +43,11 @@
 struct V3dJobTexture { unsigned offset, width, height, max_level; };
 struct V3dJob {
     unsigned width, height, pitch, color_format, clear, color, depth, direct_address;
+    unsigned color_only, raster_source;
+#if PI5_V3D && PI5_TILE_IO
+    // Bits for the existing 2x2 groups of 64x64 tiles. Zero means no coverage supplied.
+    unsigned coverage[9], depth_used, groups_sent, groups_total, z_skipped;
+#endif
     unsigned bcl_bytes, rcl_bytes, tile_bytes, draws, vertices, pressure;
     unsigned programs_ready, code_dirty, fog_used, fog[5];
     unsigned stencil[8], stencil_used;
@@ -52,6 +64,10 @@ unsigned v3dMipOffset(const struct V3dMip* level, unsigned x, unsigned y);
 unsigned v3dUifOffset(unsigned height, unsigned x, unsigned y);
 // Worker mailbox. All pointers reference retained heap owned by firmware.
 struct V3dGuestIo {
+#if PI5_QPU_GEO
+    /* Only valid during a synchronous Pi 5 triangle service call. */
+    void (*import_color)(int);
+#endif
     unsigned request, abandoned, claim, op, result;
     uint8_t* arena;
     uint8_t* cpu;

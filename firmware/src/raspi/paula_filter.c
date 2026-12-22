@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include "config.h"
-#if PPC_PAULA_HDMI || defined(PAULA_HOST_TEST)
+#if PI5_PAULA || PPC_PAULA_HDMI || defined(PAULA_HOST_TEST)
 #include "paula_filter.h"
 
 // Original coefficient derivation: tests/paula-hdmi/filter_test.py.

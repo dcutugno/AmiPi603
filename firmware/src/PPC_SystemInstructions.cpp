@@ -18,6 +18,9 @@
 
 #include "config.h"
 #include "PPC.h"
+#if PPC_IRQ_TIMING
+#include "ppc_diagnostics.h"
+#endif
 #include "A64.h"
 
 namespace Emu68::PPC {
@@ -113,6 +116,35 @@ static uint32_t tbMul()
     }
     return mul;
 }
+#if PPC_VIRTUAL_DEC
+/* Called from the existing deferred system-operation path with guest state saved.
+   Serialize with the timer IRQ so an expired deadline cannot be lost on mtdec. */
+void writeDEC(PPCState *ctx, uint32_t value)
+{
+    const uint32_t scale = tbMul();
+    uint64_t flags, now;
+    __asm__ volatile("mrs %0, DAIF; msr daifset, #3; isb; mrs %1, CNTPCT_EL0"
+                     : "=r"(flags), "=r"(now) :: "memory");
+#if PPC_IRQ_TIMING
+    // Exclude software edges. Keep an earlier deadline if its IRQ raced mtdec.
+    const uint64_t due = ctx->dec.scale && now >= ctx->dec.deadline ? ctx->dec.deadline : 0;
+#endif
+    if (ctx->dec.write(now, value, scale)) {
+#if PPC_IRQ_TIMING
+        if (!ctx->INT.DEC) {
+            ppc_dec_due = due;
+#if PPC_IRQ_SPANS
+            ppcIrqSeen(&ppc_irq_dec, due, now, PPC_IRQ_MTDEC);
+#endif
+        }
+#endif
+        ctx->INT.DEC = 1;
+    }
+    __asm__ volatile("msr CNTP_CVAL_EL0, %0; msr CNTP_CTL_EL0, %1; isb; msr DAIF, %2"
+                     :: "r"(ctx->dec.deadline), "r"(1ULL), "r"(flags) : "memory");
+}
+#endif
+
 /* reg = reg * factor (64 bits) or reg / factor, in translated code */
 static void emitTbScale(PPCTranslatorContext *tc, uint8_t reg, bool divide)
 {
@@ -145,7 +177,7 @@ static void emitTimeBase(PPCTranslatorContext *tc, uint8_t reg, bool offset = tr
 }
 
 /* mtspr TBL (upper = false) or TBU: the other half stays, the offset to the timer of the ARM takes the difference */
-static void emitTimeBaseWrite(PPCTranslatorContext *tc, uint8_t value, bool upper)
+[[maybe_unused]] static void emitTimeBaseWrite(PPCTranslatorContext *tc, uint8_t value, bool upper)
 {
     GPR timer = GPR::allocate();
     GPR tb = GPR::allocate();
@@ -330,7 +362,11 @@ int mtspr(PPCTranslatorContext *tc, uint32_t opcode)
                 tc->emit(str_offset(ctx, reg_rs, __builtin_offsetof(PPCState, DAR)));
                 break;
             case 22:    /* DEC */
-#if PPC_SYSTEM_MODE
+#if PPC_VIRTUAL_DEC
+                tc->advancePC(4);
+                emitMMUOp(tc, MMU_OP_DEC, reg_rs);
+                return 1;
+#elif PPC_SYSTEM_MODE
             {
                 /*
                     The value is unsigned: 0x80000000 and above is a long time, not a timer which already expired
@@ -514,12 +550,20 @@ int mfspr(PPCTranslatorContext *tc, uint32_t opcode)
                 tc->emit(ldr_offset(ctx, reg_rd, __builtin_offsetof(PPCState, DAR)));
                 break;
             case 22:    /* DEC */
+#if PPC_VIRTUAL_DEC
+                emitTimeBase(tc, reg_rd, false);
+                tc->emit({
+                    ldr_offset(ctx, tmp, __builtin_offsetof(PPCState, dec.bias)),
+                    sub_reg(reg_rd, tmp, reg_rd, LSL, 0)
+                });
+#else
                 tc->emit(mrs(reg_rd, sys_CNTP_TVAL_EL0));
                 if (tbMul() > 1) {
                     GPR k = GPR::allocate();
                     tc->emit(mov_immed_u16(k, tbMul(), 0));
                     tc->emit(mul(reg_rd, reg_rd, k));
                 }
+#endif
                 break;
             case 26:    /* SRR0 */
                 tc->emit(ldr_offset(ctx, reg_rd, __builtin_offsetof(PPCState, SRR0)));

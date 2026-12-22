@@ -4,7 +4,11 @@
 /* CPU-endian 32-bit MMIO at 0x00f70300; async vocabulary follows the SD port.
  * SELECT snapshots metadata, EXPECT fences admission against media replacement.
  * Worker never translates/dereferences a guest address. No guest IRQ. */
+#if PI5_USB
+#define USB_UNITS (2*USB_PORTS*USB_LUNS)
+#else
 #define USB_UNITS (USB_PORTS*USB_LUNS)
+#endif
 #define USB_PORT_MAGIC 0x41505553u
 #define USB_PORT_CAPS 0x55530101u
 #ifndef PPC_USB_READ_ONLY
@@ -22,11 +26,17 @@ enum { UP_OK, UP_ABSENT, UP_RANGE, UP_IO, UP_RETRY, UP_PROTECTED, UP_ACCEPTED=8,
 struct UsbPortUnit {
     struct UsbLun media;
     unsigned port,lun,bound;
+#if PI5_USB
+    struct UsbStorage* owner;
+#endif
 };
 struct UsbPort {
     unsigned lock,ready,read_only,state,epoch,status,fault,next_unit,global_change;
     uint32_t reg[32],last_id,done,result,actual;
     struct UsbStorage* storage;
+#if PI5_USB
+    struct UsbStorage* second;
+#endif
     void* (*translate)(uint32_t,int);
     struct UsbPortUnit unit[USB_UNITS];
     struct UsbLun view;
