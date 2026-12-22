@@ -27,6 +27,8 @@ static struct sd_base base;
 static struct DeviceManagerInterface manager_if;
 static uint32_t regs[19], trace_words[512];
 static uint32_t boot_capacity;                  /* PORT_BOOT */
+static uint32_t further, further_sectors[SD_SLICES]; /* PORT_SLICES, PORT_SLICE0.. */
+static const uint8_t *media;                    /* what a read returns, NULL: the pattern */
 static uint32_t port_max, retry_at, touched;     /* PORT_MAX; one PORT_RETRY at buffer + retry_at */
 static unsigned trace_count, batches, fail_batch, replies, obtains, releases;
 static uint32_t failure, capacity, first_lba, expected_command;
@@ -83,6 +85,8 @@ static int refused(uint8_t *buffer, size_t bytes, int collecting)
 
 static uint32_t port_read(unsigned reg)
 {
+    if (reg == PORT_SLICES) return further;
+    if (reg >= PORT_SLICE0 && reg < PORT_SLICE0 + SD_SLICES) return further_sectors[reg - PORT_SLICE0];
     CHECK(reg < 19);
     if (reg == PORT_BOOT) return boot_capacity;
     if (reg == PORT_WAIT) {
@@ -180,7 +184,7 @@ static void port_write(unsigned reg, uint32_t value)
     }
     for (size_t i = 0; i < bytes; ++i) {
         uint8_t pattern = (uint8_t)(first_lba + transfer_done + i);
-        if (value == 1) buffer[i] = pattern;
+        if (value == 1) buffer[i] = media ? media[transfer_done + i] : pattern;
         else CHECK(buffer[i] == pattern);
     }
     transfer_done += bytes;
@@ -202,7 +206,7 @@ static void complete_batch(void)
             CHECK(bounce[i] == (uint8_t)(first_lba + transfer_done + i));
         transfer_done += bytes;
     } else if (regs[PORT_RESULT] == PORT_OK) {
-        for (size_t i = 0; i < bytes; ++i) bounce[i] = (uint8_t)(first_lba + transfer_done + i);
+        for (size_t i = 0; i < bytes; ++i) bounce[i] = media ? media[transfer_done + i] : (uint8_t)(first_lba + transfer_done + i);
     }
     regs[PORT_DONE_ID] = frozen_id;
     regs[PORT_STATE] = STATE_DONE;
@@ -1271,6 +1275,75 @@ static void test_setup(void)
     puts("PASS: CAPS version/features, init signal/task/worker-signal failure fallback, force-sync, legacy expunge");
 }
 
+/* A RigidDiskBlock of 64 longs with the given flags and a valid checksum */
+static void rigid_disk_block(uint8_t *b, uint8_t flags)
+{
+    uint32_t sum = 0;
+    memset(b, 0, SD_SECTOR);
+    memcpy(b, "RDSK", 4);
+    b[7] = 64; b[23] = flags;
+    for (unsigned i = 0; i < 64; ++i) sum += be32_at(b + 4 * i);
+    sum = 0u - sum;
+    b[8] = sum >> 24; b[9] = sum >> 16; b[10] = sum >> 8; b[11] = sum;
+}
+
+static int block_ok(const uint8_t *b)
+{
+    uint32_t sum = 0;
+    for (unsigned i = 0; i < 64; ++i) sum += be32_at(b + 4 * i);
+    return !sum;
+}
+
+static void test_last_disk(void)
+{
+    static uint8_t disk[2 * SD_SECTOR], data[2 * SD_SECTOR];
+    const int old_capability = capability;
+    struct IOStdReq io;
+    struct SCSICmd c;
+    uint8_t read10[10] = {0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0};
+    capability = (capability ? capability : 0x53440101) | 8;
+    further = 2; further_sectors[0] = further_sectors[1] = 1000;
+    rigid_disk_block(disk, 0x07);
+    rigid_disk_block(disk + SD_SECTOR, 0x07);
+    CHECK(block_ok(disk));
+    /* unit 0 and unit 2 have another disk after them, unit 3 is the last one */
+    struct Unit *units[] = {&base.unit, &base.slice_unit[0], &base.slice_unit[1]};
+    for (unsigned u = 0; u < 3; ++u) {
+        const uint32_t first = u ? (uint32_t)u << SLICE_SHIFT : 0;
+        reset(); request(&io, CMD_READ, 0); io.io_Unit = units[u];
+        io.io_Length = sizeof(data); io.io_Data = data;
+        transfer(data, sizeof(data), first, 0); media = disk;
+        run(&io, 0);
+        for (unsigned n = 0; n < 2; ++n) {
+            CHECK(data[n * SD_SECTOR + 23] == (u < 2 ? 0x02 : 0x07));
+            CHECK(block_ok(data + n * SD_SECTOR));
+        }
+        reset(); scsi_request(&io, &c, read10, sizeof(read10)); io.io_Unit = units[u];
+        c.scsi_Data = (void *)data; c.scsi_Length = SD_SECTOR;
+        transfer(data, SD_SECTOR, first, 0); media = disk;
+        run(&io, 0);
+        CHECK(data[23] == (u < 2 ? 0x02 : 0x07) && block_ok(data));
+    }
+    /* left alone: past the sixteen blocks an RDB can be in, a damaged block, no further disk */
+    reset(); request(&io, CMD_READ, 0);
+    io.io_Offset = 16 * SD_SECTOR; io.io_Length = SD_SECTOR; io.io_Data = data;
+    transfer(data, SD_SECTOR, 16, 0); media = disk;
+    run(&io, 0);
+    CHECK(!memcmp(data, disk, SD_SECTOR));
+    disk[100] ^= 1;
+    reset(); request(&io, CMD_READ, 0); io.io_Length = SD_SECTOR; io.io_Data = data;
+    transfer(data, SD_SECTOR, 0, 0); media = disk;
+    run(&io, 0);
+    CHECK(!memcmp(data, disk, SD_SECTOR));
+    disk[100] ^= 1; further = 0;
+    reset(); request(&io, CMD_READ, 0); io.io_Length = SD_SECTOR; io.io_Data = data;
+    transfer(data, SD_SECTOR, 0, 0); media = disk;
+    run(&io, 0);
+    CHECK(!memcmp(data, disk, SD_SECTOR));
+    media = NULL; capability = old_capability;
+    puts("PASS: an RDB no longer says 'last disk' where another 0x76 unit follows");
+}
+
 int main(int argc, char **argv)
 {
     suite_async = argc > 1 && atoi(argv[1]);
@@ -1284,7 +1357,7 @@ int main(int argc, char **argv)
     CHECK(strstr(base.device.dd_Library.lib_IdString, " 1.7") != NULL);
     CHECK(strstr(resident.rt_IdString, " 1.7") != NULL);
     CHECK(base.async == (suite_async && !SD_FORCE_SYNC));
-    test_completion(); test_rw(); test_query(); test_boot_unit();
+    test_completion(); test_rw(); test_query(); test_boot_unit(); test_last_disk();
     test_mode_sense();
     test_port_max(); test_bounce();
     test_short_cdb(); test_scsi_buffers(); test_scsi_commands();

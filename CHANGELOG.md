@@ -3,6 +3,7 @@
 The most important changes of each release. The full notes, with what was tested and what is known, are in [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Unreleased
+- OS4 finds every one of those disks: where another unit follows, `amigappc-sd.device` hides the "last disk" bits of the RDB from diskboot, which otherwise stopped there. The card is not written. Also fixes the loopback build of the driver.
 - Every type 0x76 partition of the card is an Amiga disk (own RDB), not only the first: `amigappc-sd.device` 1.7 units 2 to 8 (up to 7 more), the firmware tells their sizes on ports 0x4c and 0x50. Unit 0 and the boot partition on unit 1 stay as before.
 
 ## 0.3.0

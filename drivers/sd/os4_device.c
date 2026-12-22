@@ -79,7 +79,6 @@ enum { PORT_COMMAND, PORT_LBA, PORT_COUNT, PORT_BUFFER, PORT_CAPACITY, PORT_ID, 
        PORT_BOOT /* sectors of the card's FAT boot partition, 0 on firmware without it */,
        PORT_SLICES /* number of further type 0x76 partitions (CAPS bit 3), then the sectors of each at PORT_SLICE0 + n */,
        PORT_SLICE0 };
-enum { SD_SLICES = 7, SLICE_SHIFT = 28 }; /* slice n (1..7) is addressed by n << 28 in the sector */
 
 enum { ASYNC_READ = 0x101, ASYNC_WRITE, ASYNC_COLLECT };
 enum { STATE_IDLE, STATE_PREPARING, STATE_QUEUED, STATE_RUNNING, STATE_DONE, STATE_COLLECTED, STATE_CLOSED };
@@ -87,6 +86,8 @@ enum { PORT_ACCEPTED = 8, PORT_BUSY = 9 };
 enum { PORT_OK, PORT_ABSENT, PORT_RANGE, PORT_IO, PORT_RETRY };
 enum { PORT_MAGIC = 0x41505344, PORT_BATCH = 8 };
 #endif
+
+enum { SD_SLICES = 7, SLICE_SHIFT = 28 }; /* slice n (1..7) is addressed by n << 28 in the sector */
 
 /* 32 concurrent preparations/requests; exhaustion fails before admission.
  * Grow this resident pool if real callers need more; no allocation in the worker. */
@@ -603,6 +604,38 @@ static uint32_t unit_first(struct sd_base *base, struct IORequest *io)
     return slice >= 0 ? (uint32_t)(slice + 1) << SLICE_SHIFT : io->io_Unit == &base->boot_unit ? BOOT_SECTOR : 0;
 }
 
+/* diskboot stops looking for units after a disk whose RigidDiskBlock says it is the last one (RDBFF_LAST,
+ * RDBFF_LASTTID). Partitioning tools set that on every 0x76 partition they see alone, so hide it from the reader
+ * where another 0x76 unit follows, and keep the block checksum right. The card is not written. */
+enum { RDB_LIMIT = 16, RDB_LAST_BITS = 0x01 | 0x04 };
+
+static uint32_t be32_at(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+static void hide_last_disk(struct sd_base *base, struct IORequest *io, uint32_t lba, uint8_t *data, uint32_t count)
+{
+    const int slice = unit_slice(base, io);
+    if (lba >= RDB_LIMIT || (slice < 0 && io->io_Unit != &base->unit) || !slice_sectors((uint32_t)(slice + 1)))
+        return;
+    if (count > RDB_LIMIT - lba)
+        count = RDB_LIMIT - lba;
+    for (; count; --count, data += SD_SECTOR) {
+        const uint32_t longs = be32_at(data + 4);
+        uint32_t sum = 0;
+        if (be32_at(data) != 0x5244534bu /* RDSK */ || longs < 6 || longs > SD_SECTOR / 4 || !(data[23] & RDB_LAST_BITS))
+            continue;
+        for (uint32_t i = 0; i < longs; ++i)
+            sum += be32_at(data + 4 * i);
+        if (sum)
+            continue;
+        sum = be32_at(data + 8) + (data[23] & RDB_LAST_BITS);
+        data[23] &= (uint8_t)~RDB_LAST_BITS;
+        data[8] = sum >> 24; data[9] = sum >> 16; data[10] = sum >> 8; data[11] = sum;
+    }
+}
+
 static int exec_error(enum sd_result result)
 {
     switch (result) {
@@ -775,6 +808,8 @@ static int scsi(struct sd_base *base, struct IOStdReq *io, int prepare)
             return scsi_error(base, c, 5, 0x24);
         result = media_io(base, unit_first(base, (struct IORequest *)io) | lba, out, count, cmd[0] == 0x2a, &completed);
         c->scsi_Actual = completed * SD_SECTOR;
+        if (cmd[0] == 0x28)
+            hide_last_disk(base, (struct IORequest *)io, lba, out, completed);
         if (result == SD_ABSENT)
             return scsi_error(base, c, 2, 0x3a);
         if (result == SD_RANGE)
@@ -903,6 +938,8 @@ static int dispatch(struct sd_base *base, struct IOStdReq *io, int prepare)
     uint32_t completed;
     result = media_io(base, unit_first(base, (struct IORequest *)io) | (uint32_t)(offset / SD_SECTOR), io->io_Data, count, write, &completed);
     io->io_Actual = completed * SD_SECTOR;
+    if (!write)
+        hide_last_disk(base, (struct IORequest *)io, (uint32_t)(offset / SD_SECTOR), io->io_Data, completed);
     return exec_error(result);
 }
 
