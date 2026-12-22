@@ -4,7 +4,7 @@ The most important changes of each release. The full notes, with what was tested
 
 ## Unreleased
 - OS4 finds every one of those disks: where another unit follows, `amigappc-sd.device` hides the "last disk" bits of the RDB from diskboot, which otherwise stopped there. The card is not written. Also fixes the loopback build of the driver.
-- Every type 0x76 partition of the card is an Amiga disk (own RDB), not only the first: `amigappc-sd.device` 1.7 units 2 to 8 (up to 7 more), the firmware tells their sizes on ports 0x4c and 0x50. Unit 0 and the boot partition on unit 1 stay as before.
+- Every type 0x76 partition of the card is an Amiga disk (own RDB), not only the first: `amigappc-sd.device` 1.7 units 2 to 8 (up to 7 more), the firmware tells their sizes on ports 0x4c and 0x50, each with its own 32-bit sector numbers (no 128 GiB limit). Update firmware and driver together. Unit 0 and the boot partition on unit 1 stay as before.
 
 ## 0.3.0
 - Raspberry Pi 5: one card for the Pi 4 and the Pi 5; network (wired), RTG 16/32/8-bit, Warp3D on V3D 7.1, SD, USB read only, PiMon, Paula copy on HDMI.

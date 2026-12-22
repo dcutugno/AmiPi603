@@ -77,7 +77,7 @@
 enum { PORT_COMMAND, PORT_LBA, PORT_COUNT, PORT_BUFFER, PORT_CAPACITY, PORT_ID, PORT_TRACE, PORT_MAX, PORT_FAULT,
        PORT_CAPS, PORT_REQUEST_ID, PORT_STATE, PORT_DONE_ID, PORT_RESULT, PORT_IRQ, PORT_RETIRE, PORT_EPOCH, PORT_WAIT,
        PORT_BOOT /* sectors of the card's FAT boot partition, 0 on firmware without it */,
-       PORT_SLICES /* number of further type 0x76 partitions (CAPS bit 3), then the sectors of each at PORT_SLICE0 + n */,
+       PORT_SLICES /* number of further type 0x76 partitions (CAPS bit 4), then the sectors of each at PORT_SLICE0 + n */,
        PORT_SLICE0 };
 
 enum { ASYNC_READ = 0x101, ASYNC_WRITE, ASYNC_COLLECT };
@@ -87,7 +87,7 @@ enum { PORT_OK, PORT_ABSENT, PORT_RANGE, PORT_IO, PORT_RETRY };
 enum { PORT_MAGIC = 0x41505344, PORT_BATCH = 8 };
 #endif
 
-enum { SD_SLICES = 7, SLICE_SHIFT = 28 }; /* slice n (1..7) is addressed by n << 28 in the sector */
+enum { SD_SLICES = 7, DISK_SHIFT = 16 }; /* further disk n (1..7): n << 16 in the command, sectors count from its start */
 
 /* 32 concurrent preparations/requests; exhaustion fails before admission.
  * Grow this resident pool if real callers need more; no allocation in the worker. */
@@ -158,10 +158,11 @@ static uint32_t slice_sectors(uint32_t slice)
     return 0;
 }
 
-static enum sd_result media_io(struct sd_base *base, uint32_t lba, uint8_t *data,
+static enum sd_result media_io(struct sd_base *base, uint32_t disk, uint32_t lba, uint8_t *data,
                                uint32_t count, int write, uint32_t *completed)
 {
     uint32_t sectors, actual = 0;
+    (void)disk;
     *completed = 0;
     enum sd_result result = sd_capacity(&base->link, &sectors);
     if (write)
@@ -186,7 +187,7 @@ static uint32_t boot_sectors(void)
 /* Sectors of the further 0x76 partition n (0-based), 0 if there is none or the firmware does not know them */
 static uint32_t slice_sectors(uint32_t slice)
 {
-    if ((SD_PORT_READ(PORT_CAPS) & 0xffffff08u) != 0x53440108u || slice >= SD_SLICES
+    if ((SD_PORT_READ(PORT_CAPS) & 0xffffff10u) != 0x53440110u || slice >= SD_SLICES
         || slice >= SD_PORT_READ(PORT_SLICES))
         return 0;
     return SD_PORT_READ(PORT_SLICE0 + slice);
@@ -224,13 +225,13 @@ static int retry_buffer(struct sd_base *b, uint8_t *data, uint32_t bytes, int wr
     return 0;
 }
 
-static enum sd_result async_io(struct sd_base *, uint32_t, uint8_t *, uint32_t, int, uint32_t *);
+static enum sd_result async_io(struct sd_base *, uint32_t, uint32_t, uint8_t *, uint32_t, int, uint32_t *);
 
-static enum sd_result media_io(struct sd_base *base, uint32_t lba, uint8_t *data,
+static enum sd_result media_io(struct sd_base *base, uint32_t disk, uint32_t lba, uint8_t *data,
                                uint32_t count, int write, uint32_t *completed)
 {
     if (base->async)
-        return async_io(base, lba, data, count, write, completed);
+        return async_io(base, disk, lba, data, count, write, completed);
     uint32_t batch = port_batch();
     *completed = 0;
     if (batch > base->bounce_sectors) batch = base->bounce_sectors;
@@ -255,7 +256,7 @@ static enum sd_result media_io(struct sd_base *base, uint32_t lba, uint8_t *data
             SD_PORT_WRITE(PORT_LBA, lba);
             SD_PORT_WRITE(PORT_COUNT, n);
             SD_PORT_WRITE(PORT_BUFFER, (uint32_t)(uintptr_t)buffer);
-            SD_PORT_WRITE(PORT_COMMAND, write ? 2 : 1);
+            SD_PORT_WRITE(PORT_COMMAND, disk << DISK_SHIFT | (write ? 2 : 1));
             status = SD_PORT_READ(PORT_COMMAND);
             if (status == PORT_RETRY) {
                 retry_buffer(base, data, n * SD_SECTOR, write, &buffer, &at, &last_page);
@@ -321,7 +322,7 @@ static uint32 vblank_interrupt(struct ExceptionContext *context, struct ExecBase
     return 0;
 }
 
-static enum sd_result async_io(struct sd_base *b, uint32_t lba, uint8_t *data,
+static enum sd_result async_io(struct sd_base *b, uint32_t disk, uint32_t lba, uint8_t *data,
                                uint32_t count, int write, uint32_t *completed)
 {
     struct ExecIFace *exec = b->exec;
@@ -352,7 +353,7 @@ static enum sd_result async_io(struct sd_base *b, uint32_t lba, uint8_t *data,
             SD_PORT_WRITE(PORT_BUFFER, (uint32_t)(uintptr_t)buffer);
             SD_PORT_WRITE(PORT_REQUEST_ID, id);
             port_barrier();
-            SD_PORT_WRITE(PORT_COMMAND, write ? ASYNC_WRITE : ASYNC_READ);
+            SD_PORT_WRITE(PORT_COMMAND, disk << DISK_SHIFT | (write ? ASYNC_WRITE : ASYNC_READ));
             port_barrier();
             status = SD_PORT_READ(PORT_COMMAND);
             if (status == PORT_RETRY) {
@@ -600,8 +601,12 @@ static enum sd_result unit_capacity(struct sd_base *base, struct IORequest *io, 
 }
 static uint32_t unit_first(struct sd_base *base, struct IORequest *io)
 {
-    const int slice = unit_slice(base, io);
-    return slice >= 0 ? (uint32_t)(slice + 1) << SLICE_SHIFT : io->io_Unit == &base->boot_unit ? BOOT_SECTOR : 0;
+    return io->io_Unit == &base->boot_unit ? BOOT_SECTOR : 0;
+}
+/* The further disk the port is to address, 0 for units 0 and 1 */
+static uint32_t unit_disk(struct sd_base *base, struct IORequest *io)
+{
+    return (uint32_t)(unit_slice(base, io) + 1);
 }
 
 /* diskboot stops looking for units after a disk whose RigidDiskBlock says it is the last one (RDBFF_LAST,
@@ -806,7 +811,7 @@ static int scsi(struct sd_base *base, struct IOStdReq *io, int prepare)
             return scsi_error(base, c, 5, 0x21);
         if (c->scsi_Length < count * SD_SECTOR || (count && !out))
             return scsi_error(base, c, 5, 0x24);
-        result = media_io(base, unit_first(base, (struct IORequest *)io) | lba, out, count, cmd[0] == 0x2a, &completed);
+        result = media_io(base, unit_disk(base, (struct IORequest *)io), unit_first(base, (struct IORequest *)io) | lba, out, count, cmd[0] == 0x2a, &completed);
         c->scsi_Actual = completed * SD_SECTOR;
         if (cmd[0] == 0x28)
             hide_last_disk(base, (struct IORequest *)io, lba, out, completed);
@@ -936,7 +941,7 @@ static int dispatch(struct sd_base *base, struct IOStdReq *io, int prepare)
 #endif
     if (prepare) return 0;
     uint32_t completed;
-    result = media_io(base, unit_first(base, (struct IORequest *)io) | (uint32_t)(offset / SD_SECTOR), io->io_Data, count, write, &completed);
+    result = media_io(base, unit_disk(base, (struct IORequest *)io), unit_first(base, (struct IORequest *)io) | (uint32_t)(offset / SD_SECTOR), io->io_Data, count, write, &completed);
     io->io_Actual = completed * SD_SECTOR;
     if (!write)
         hide_last_disk(base, (struct IORequest *)io, (uint32_t)(offset / SD_SECTOR), io->io_Data, completed);

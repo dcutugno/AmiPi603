@@ -29,6 +29,7 @@ static uint32_t regs[19], trace_words[512];
 static uint32_t boot_capacity;                  /* PORT_BOOT */
 static uint32_t further, further_sectors[SD_SLICES]; /* PORT_SLICES, PORT_SLICE0.. */
 static const uint8_t *media;                    /* what a read returns, NULL: the pattern */
+static uint32_t expected_disk;                  /* bits 16-31 of the read and write commands */
 static uint32_t port_max, retry_at, touched;     /* PORT_MAX; one PORT_RETRY at buffer + retry_at */
 static unsigned trace_count, batches, fail_batch, replies, obtains, releases;
 static uint32_t failure, capacity, first_lba, expected_command;
@@ -146,7 +147,7 @@ static void port_write(unsigned reg, uint32_t value)
         regs[PORT_STATE] = STATE_COLLECTED; regs[PORT_COMMAND] = PORT_OK;
         return;
     }
-    CHECK(value == expected_command + (base.async ? 0x100u : 0u));
+    CHECK(value == (expected_disk << 16 | (expected_command + (base.async ? 0x100u : 0u))));
     if (base.async) {
         CHECK(regs[PORT_STATE] == STATE_IDLE);
         CHECK(regs[PORT_REQUEST_ID] != 0 && regs[PORT_REQUEST_ID] <= 0x7fffffffu);
@@ -184,7 +185,7 @@ static void port_write(unsigned reg, uint32_t value)
     }
     for (size_t i = 0; i < bytes; ++i) {
         uint8_t pattern = (uint8_t)(first_lba + transfer_done + i);
-        if (value == 1) buffer[i] = media ? media[transfer_done + i] : pattern;
+        if (expected_command == 1) buffer[i] = media ? media[transfer_done + i] : pattern;
         else CHECK(buffer[i] == pattern);
     }
     transfer_done += bytes;
@@ -439,6 +440,7 @@ static void transfer(uint8_t *data, size_t bytes, uint32_t lba, int write)
     transfer_done = 0;
     first_lba = lba;
     expected_command = write ? 2 : 1;
+    expected_disk = 0;
     memset(data, 0xa5, bytes);
     if (write)
         for (size_t i = 0; i < bytes; ++i) data[i] = (uint8_t)(lba + i);
@@ -1301,7 +1303,7 @@ static void test_last_disk(void)
     struct IOStdReq io;
     struct SCSICmd c;
     uint8_t read10[10] = {0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0};
-    capability = (capability ? capability : 0x53440101) | 8;
+    capability = (capability ? capability : 0x53440101) | 16;
     further = 2; further_sectors[0] = further_sectors[1] = 1000;
     rigid_disk_block(disk, 0x07);
     rigid_disk_block(disk + SD_SECTOR, 0x07);
@@ -1309,10 +1311,9 @@ static void test_last_disk(void)
     /* unit 0 and unit 2 have another disk after them, unit 3 is the last one */
     struct Unit *units[] = {&base.unit, &base.slice_unit[0], &base.slice_unit[1]};
     for (unsigned u = 0; u < 3; ++u) {
-        const uint32_t first = u ? (uint32_t)u << SLICE_SHIFT : 0;
         reset(); request(&io, CMD_READ, 0); io.io_Unit = units[u];
         io.io_Length = sizeof(data); io.io_Data = data;
-        transfer(data, sizeof(data), first, 0); media = disk;
+        transfer(data, sizeof(data), 0, 0); media = disk; expected_disk = u;
         run(&io, 0);
         for (unsigned n = 0; n < 2; ++n) {
             CHECK(data[n * SD_SECTOR + 23] == (u < 2 ? 0x02 : 0x07));
@@ -1320,10 +1321,22 @@ static void test_last_disk(void)
         }
         reset(); scsi_request(&io, &c, read10, sizeof(read10)); io.io_Unit = units[u];
         c.scsi_Data = (void *)data; c.scsi_Length = SD_SECTOR;
-        transfer(data, SD_SECTOR, first, 0); media = disk;
+        transfer(data, SD_SECTOR, 0, 0); media = disk; expected_disk = u;
         run(&io, 0);
         CHECK(data[23] == (u < 2 ? 0x02 : 0x07) && block_ok(data));
     }
+    /* a disk of 1 TiB and more: sectors above 2^28 and with bit 31 go to the port as they are, with the disk number */
+    further_sectors[0] = 0xf0000000u;
+    for (unsigned n = 0; n < 2; ++n) {
+        const uint32_t lba = n ? 0x90000000u : 0x20000000u;
+        const uint64_t offset = (uint64_t)lba * SD_SECTOR;
+        reset(); request(&io, TD_READ64, 0); io.io_Unit = &base.slice_unit[0];
+        io.io_Actual = offset >> 32; io.io_Offset = (uint32_t)offset; io.io_Length = SD_SECTOR; io.io_Data = data;
+        transfer(data, SD_SECTOR, lba, 0); expected_disk = 1; media = NULL;
+        run(&io, 0);
+        CHECK(io.io_Actual == SD_SECTOR && batches == 1);
+    }
+    further_sectors[0] = 1000;
     /* left alone: past the sixteen blocks an RDB can be in, a damaged block, no further disk */
     reset(); request(&io, CMD_READ, 0);
     io.io_Offset = 16 * SD_SECTOR; io.io_Length = SD_SECTOR; io.io_Data = data;

@@ -224,8 +224,9 @@
 
 #ifndef PPC_SD_SLICES
 #define PPC_SD_SLICES           1       /* 1: every further type 0x76 partition of the card (up to 7 after the first) is a drive of
-                                           its own for the guest: sectors with bits 28-30 = slice number 1..7, sizes at ports
-                                           0x4c (count) and 0x50.. (sectors of each); the first one stays the plain drive */
+                                           its own for the guest: disk number 1..7 in bits 16-31 of the command, its own 32-bit sector
+                                           numbers, sizes at ports 0x4c (count) and 0x50.. (sectors of each); the first one stays
+                                           the plain drive */
 #endif
 
 #ifndef PPC_NET_ALWAYS
