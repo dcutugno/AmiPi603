@@ -685,6 +685,19 @@ static int scsi_error(struct sd_base *base, struct SCSICmd *c, uint8_t key, uint
     return HFERR_BadStatus;
 }
 
+/* The first sector and the number of sectors of a READ or WRITE command. The 6-byte ones have 21 bits of address
+ * (the top three of byte 1 are the old LUN field) and a count of 0 means 256. */
+static void scsi_range(const uint8_t *cmd, uint32_t *lba, uint32_t *count)
+{
+    if (cmd[0] == 0x08 || cmd[0] == 0x0a) {
+        *lba = (uint32_t)(cmd[1] & 0x1f) << 16 | cmd[2] << 8 | cmd[3];
+        *count = cmd[4] ? cmd[4] : 256;
+    } else {
+        *lba = (uint32_t)cmd[2] << 24 | (uint32_t)cmd[3] << 16 | cmd[4] << 8 | cmd[5];
+        *count = cmd[7] << 8 | cmd[8];
+    }
+}
+
 /* The few SCSI commands partitioning tools and diskboot use to look at a disk */
 static int scsi(struct sd_base *base, struct IOStdReq *io, int prepare)
 {
@@ -705,7 +718,7 @@ static int scsi(struct sd_base *base, struct IOStdReq *io, int prepare)
     cmd = c->scsi_Command;
     out = (uint8_t *)c->scsi_Data;
     switch (cmd[0]) {
-    case 0x00: case 0x03: case 0x12: case 0x1a: case 0x1b: case 0x1e:
+    case 0x00: case 0x03: case 0x08: case 0x0a: case 0x12: case 0x1a: case 0x1b: case 0x1e:
         length = 6;
         break;
     case 0x25: case 0x28: case 0x2a: case 0x35:
@@ -726,9 +739,8 @@ static int scsi(struct sd_base *base, struct IOStdReq *io, int prepare)
     if (!sectors && cmd[0] != 0x03 && cmd[0] != 0x12)
         return scsi_error(base, c, 2, 0x3a);
     if (prepare) {
-        if (cmd[0] == 0x28 || cmd[0] == 0x2a) {
-            lba = (uint32_t)cmd[2] << 24 | (uint32_t)cmd[3] << 16 | cmd[4] << 8 | cmd[5];
-            count = cmd[7] << 8 | cmd[8];
+        if (cmd[0] == 0x08 || cmd[0] == 0x0a || cmd[0] == 0x28 || cmd[0] == 0x2a) {
+            scsi_range(cmd, &lba, &count);
             if (lba > sectors || count > sectors - lba)
                 return scsi_error(base, c, 5, 0x21);
             if (c->scsi_Length < count * SD_SECTOR || (count && !out))
@@ -804,24 +816,26 @@ static int scsi(struct sd_base *base, struct IOStdReq *io, int prepare)
         reply[6] = SD_SECTOR >> 8;
         n = 8;
         break;
-    case 0x28: case 0x2a: /* read, write */
-        lba = (uint32_t)cmd[2] << 24 | (uint32_t)cmd[3] << 16 | cmd[4] << 8 | cmd[5];
-        count = cmd[7] << 8 | cmd[8];
+    case 0x08: case 0x0a: case 0x28: case 0x2a: /* read, write */
+    {
+        const int write = cmd[0] == 0x0a || cmd[0] == 0x2a;
+        scsi_range(cmd, &lba, &count);
         if (lba > sectors || count > sectors - lba)
             return scsi_error(base, c, 5, 0x21);
         if (c->scsi_Length < count * SD_SECTOR || (count && !out))
             return scsi_error(base, c, 5, 0x24);
-        result = media_io(base, unit_disk(base, (struct IORequest *)io), unit_first(base, (struct IORequest *)io) | lba, out, count, cmd[0] == 0x2a, &completed);
+        result = media_io(base, unit_disk(base, (struct IORequest *)io), unit_first(base, (struct IORequest *)io) | lba, out, count, write, &completed);
         c->scsi_Actual = completed * SD_SECTOR;
-        if (cmd[0] == 0x28)
+        if (!write)
             hide_last_disk(base, (struct IORequest *)io, lba, out, completed);
         if (result == SD_ABSENT)
             return scsi_error(base, c, 2, 0x3a);
         if (result == SD_RANGE)
             return scsi_error(base, c, 5, 0x21);
         if (result != SD_OK)
-            return scsi_error(base, c, 3, cmd[0] == 0x2a ? 0x0c : 0x11);
+            return scsi_error(base, c, 3, write ? 0x0c : 0x11);
         return 0;
+    }
     }
     if (n > c->scsi_Length)
         n = c->scsi_Length;

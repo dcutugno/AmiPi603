@@ -730,7 +730,7 @@ static void test_query(void)
     puts("PASS: query/geometry success and error outputs");
 }
 
-static const uint8_t opcodes[] = {0x00, 0x03, 0x12, 0x1b, 0x1e, 0x25, 0x28, 0x2a, 0x35};
+static const uint8_t opcodes[] = {0x00, 0x03, 0x08, 0x0a, 0x12, 0x1b, 0x1e, 0x25, 0x28, 0x2a, 0x35};
 static unsigned cdb_length(uint8_t op) { return op >= 0x25 ? 10 : 6; }
 static void scsi_request(struct IOStdReq *io, struct SCSICmd *c, uint8_t *cmd, unsigned length)
 {
@@ -770,6 +770,33 @@ static void failed_scsi(struct IOStdReq *io, struct SCSICmd *c, uint8_t key, uin
 }
 
 /* MODE SENSE(6): geometry pages 3 and 4 requested by Media Toolbox; absence causes "Faulty RDB" */
+/* READ(6) and WRITE(6): 21 bits of address, the LUN bits ignored, a count of 0 is 256 */
+static void test_six_byte(void)
+{
+    static uint8_t data[256 * SD_SECTOR];
+    struct IOStdReq io;
+    struct SCSICmd c;
+    uint8_t cmd[6];
+    for (int write = 0; write <= 1; ++write)
+        for (int full = 0; full <= 1; ++full) {
+            const uint32_t lba = 0x123456, count = full ? 256 : 3;
+            reset(); memset(cmd, 0, sizeof(cmd));
+            cmd[0] = write ? 0x0a : 0x08;
+            cmd[1] = (uint8_t)(0xe0 | lba >> 16); cmd[2] = (uint8_t)(lba >> 8); cmd[3] = (uint8_t)lba; cmd[4] = full ? 0 : 3;
+            scsi_request(&io, &c, cmd, 6); c.scsi_Data = data; c.scsi_Length = sizeof(data);
+            transfer(data, count * SD_SECTOR, lba, write);
+            run(&io, 0);
+            CHECK(c.scsi_Status == 0 && c.scsi_Actual == count * SD_SECTOR);
+            if (!write) check_read(count * SD_SECTOR);
+            /* past the end of the disk: refused before anything is transferred */
+            reset(); capacity = lba + count - 1;
+            scsi_request(&io, &c, cmd, 6); c.scsi_Data = data; c.scsi_Length = sizeof(data);
+            failed_scsi(&io, &c, 5, 0x21);
+            CHECK(batches == 0);
+        }
+    puts("PASS: READ(6)/WRITE(6): 21-bit address, count 0 is 256, range");
+}
+
 static void test_mode_sense(void)
 {
     struct IOStdReq io;
@@ -928,12 +955,13 @@ static void test_scsi_commands(void)
         reset(); memset(cmd, 0, sizeof(cmd)); cmd[0] = opcodes[k];
         if (cmd[0] == 0x03 || cmd[0] == 0x12) cmd[4] = 36;
         if (cmd[0] == 0x28 || cmd[0] == 0x2a) cmd[8] = 1;
+        if (cmd[0] == 0x08 || cmd[0] == 0x0a) cmd[4] = 1;
         scsi_request(&io, &c, cmd, cdb_length(cmd[0]));
         c.scsi_Data = data; c.scsi_Length = sizeof(data);
-        transfer(data, sizeof(data), 0, cmd[0] == 0x2a);
+        transfer(data, sizeof(data), 0, cmd[0] == 0x2a || cmd[0] == 0x0a);
         run(&io, 0);
         CHECK(c.scsi_CmdActual == cdb_length(cmd[0]) && c.scsi_Status == 0);
-        if (cmd[0] == 0x28 || cmd[0] == 0x2a) CHECK(c.scsi_Actual == 512);
+        if (cmd[0] == 0x08 || cmd[0] == 0x0a || cmd[0] == 0x28 || cmd[0] == 0x2a) CHECK(c.scsi_Actual == 512);
         if (cmd[0] == 0 || cmd[0] == 0x1b || cmd[0] == 0x1e || cmd[0] == 0x35)
             CHECK(c.scsi_Actual == 0);
         /* INQUIRY and REQUEST SENSE must also work without media. */
@@ -1371,7 +1399,7 @@ int main(int argc, char **argv)
     CHECK(strstr(resident.rt_IdString, " 1.7") != NULL);
     CHECK(base.async == (suite_async && !SD_FORCE_SYNC));
     test_completion(); test_rw(); test_query(); test_boot_unit(); test_last_disk();
-    test_mode_sense();
+    test_six_byte(); test_mode_sense();
     test_port_max(); test_bounce();
     test_short_cdb(); test_scsi_buffers(); test_scsi_commands();
     if (base.async) { test_async_transport(); test_wait_policy(); test_async_queue(); test_async_memory(); }
