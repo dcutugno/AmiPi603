@@ -113,6 +113,7 @@ struct sd_base {
     BPTR segment;
     struct SignalSemaphore lock;
     uint8_t sense_key, sense_asc;
+    uint8_t block[SD_SECTOR]; /* the RDB search of disk_geometry(): the unit task, or one request at a time */
 #ifndef SD_LOOPBACK
     int async;
     uint8_t *bounce;
@@ -619,6 +620,45 @@ static uint32_t be32_at(const uint8_t *p)
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
+/* A RigidDiskBlock with a correct checksum */
+static int is_rdb(const uint8_t *data)
+{
+    const uint32_t longs = be32_at(data + 4);
+    uint32_t sum = 0;
+    if (be32_at(data) != 0x5244534bu /* RDSK */ || longs < 6 || longs > SD_SECTOR / 4)
+        return 0;
+    for (uint32_t i = 0; i < longs; ++i)
+        sum += be32_at(data + 4 * i);
+    return !sum;
+}
+
+/* The heads and sectors per track MODE SENSE and TD_GETGEOMETRY report for an Amiga disk: those of its own
+ * RigidDiskBlock, so that they agree with its partitions. A disk without a usable one gets the 128 x 64 of upstream
+ * Emu68's brcm-emmc.device. Read at every query: the RDB may just have been written. Reads the card, so only where a
+ * transfer is allowed. */
+enum { DISK_HEADS = 128, DISK_SECTORS = 64 };
+
+static void disk_geometry(struct sd_base *base, struct IORequest *io, uint32_t sectors, uint32_t *heads,
+                          uint32_t *track)
+{
+    const uint8_t *b = base->block;
+    *heads = DISK_HEADS;
+    *track = DISK_SECTORS;
+    for (uint32_t lba = 0; lba < RDB_LIMIT && lba < sectors; ++lba) {
+        uint32_t completed;
+        if (media_io(base, unit_disk(base, io), lba, base->block, 1, 0, &completed) != SD_OK)
+            return;
+        if (!is_rdb(b))
+            continue;
+        const uint32_t cylinders = be32_at(b + 64), s = be32_at(b + 68), h = be32_at(b + 72);
+        if (h && h <= 255 && s && s <= 65535 && h * s <= sectors && cylinders && cylinders <= sectors / (h * s)) {
+            *heads = h;
+            *track = s;
+        }
+        return;
+    }
+}
+
 static void hide_last_disk(struct sd_base *base, struct IORequest *io, uint32_t lba, uint8_t *data, uint32_t count)
 {
     const int slice = unit_slice(base, io);
@@ -627,13 +667,8 @@ static void hide_last_disk(struct sd_base *base, struct IORequest *io, uint32_t 
     if (count > RDB_LIMIT - lba)
         count = RDB_LIMIT - lba;
     for (; count; --count, data += SD_SECTOR) {
-        const uint32_t longs = be32_at(data + 4);
-        uint32_t sum = 0;
-        if (be32_at(data) != 0x5244534bu /* RDSK */ || longs < 6 || longs > SD_SECTOR / 4 || !(data[23] & RDB_LAST_BITS))
-            continue;
-        for (uint32_t i = 0; i < longs; ++i)
-            sum += be32_at(data + 4 * i);
-        if (sum)
+        uint32_t sum;
+        if (!(data[23] & RDB_LAST_BITS) || !is_rdb(data))
             continue;
         sum = be32_at(data + 8) + (data[23] & RDB_LAST_BITS);
         data[23] &= (uint8_t)~RDB_LAST_BITS;
@@ -769,11 +804,16 @@ static int scsi(struct sd_base *base, struct IOStdReq *io, int prepare)
         break;
     case 0x1a: /* mode sense (6): Media Toolbox asks for the geometry pages and gives up on the disk without them */
     {
-        /* 16 heads of 63 sectors, the cylinders follow from the size (24 bits: disks up to 8 TB) */
-        const uint32_t page = cmd[2] & 0x3f, cylinders = sectors / (16 * 63);
+        const uint32_t page = cmd[2] & 0x3f;
         volatile uint8_t *p;
         if (page != 3 && page != 4 && page != 0x3f)
             return scsi_error(base, c, 5, 0x24);
+        /* The disk's own geometry, the boot partition 16 heads of 63 sectors; the cylinders follow from the size
+         * (24 bits) */
+        uint32_t heads = 16, track = 63;
+        if (io->io_Unit != (struct Unit *)&base->boot_unit)
+            disk_geometry(base, (struct IORequest *)io, sectors, &heads, &track);
+        const uint32_t cylinders = sectors / (heads * track);
         n = 4;
         if (!(cmd[1] & 8)) { /* block descriptor: number of blocks (0 if it does not fit) and their size */
             reply[3] = 8;
@@ -783,12 +823,12 @@ static int scsi(struct sd_base *base, struct IOStdReq *io, int prepare)
         }
         if (page != 4) { /* format device page */
             p = reply + n;
-            p[0] = 3; p[1] = 22; p[11] = 63; p[12] = SD_SECTOR >> 8; p[20] = 0x40;
+            p[0] = 3; p[1] = 22; p[10] = track >> 8; p[11] = track; p[12] = SD_SECTOR >> 8; p[20] = 0x40;
             n += 24;
         }
         if (page != 3) { /* rigid disk geometry page */
             p = reply + n;
-            p[0] = 4; p[1] = 22; p[2] = cylinders >> 16; p[3] = cylinders >> 8; p[4] = cylinders; p[5] = 16;
+            p[0] = 4; p[1] = 22; p[2] = cylinders >> 16; p[3] = cylinders >> 8; p[4] = cylinders; p[5] = heads;
             n += 24;
         }
         reply[0] = n - 1;
@@ -895,12 +935,18 @@ static int dispatch(struct sd_base *base, struct IOStdReq *io, int prepare)
         result = unit_capacity(base, (struct IORequest *)io, &sectors);
         if (result != SD_OK)
             return exec_error(result);
+        if (prepare)
+            return 0;
+        /* The boot partition stays exact to the sector (1 head, 1 sector): its FAT volume fills all of it */
+        uint32_t heads = 1, track = 1;
+        if (io->io_Unit != (struct Unit *)&base->boot_unit)
+            disk_geometry(base, (struct IORequest *)io, sectors, &heads, &track);
         geometry->dg_SectorSize = SD_SECTOR;
         geometry->dg_TotalSectors = sectors;
-        geometry->dg_Cylinders = sectors;
-        geometry->dg_CylSectors = 1;
-        geometry->dg_Heads = 1;
-        geometry->dg_TrackSectors = 1;
+        geometry->dg_Heads = heads;
+        geometry->dg_TrackSectors = track;
+        geometry->dg_CylSectors = heads * track;
+        geometry->dg_Cylinders = sectors / (heads * track);
         geometry->dg_BufMemType = MEMF_PUBLIC;
         geometry->dg_DeviceType = DG_DIRECT_ACCESS;
         geometry->dg_Flags = 0;
@@ -956,7 +1002,7 @@ static int deferred(uint16_t command)
     case TD_READ64: case TD_WRITE64: case TD_FORMAT64:
     case NSCMD_TD_READ64: case NSCMD_TD_WRITE64: case NSCMD_TD_FORMAT64:
     case CMD_UPDATE: case CMD_CLEAR: case TD_MOTOR: case TD_SEEK:
-    case TD_SEEK64: case NSCMD_TD_SEEK64: case HD_SCSICMD:
+    case TD_SEEK64: case NSCMD_TD_SEEK64: case HD_SCSICMD: case TD_GETGEOMETRY:
         return 1;
     default: return 0;
     }
@@ -1057,6 +1103,8 @@ static int enqueue(struct sd_base *b, struct IOStdReq *io)
                io->io_Command == TD_READ64 || io->io_Command == TD_WRITE64 || io->io_Command == TD_FORMAT64 ||
                io->io_Command == NSCMD_TD_READ64 || io->io_Command == NSCMD_TD_WRITE64 || io->io_Command == NSCMD_TD_FORMAT64) {
         if (!pin(b, w, io->io_Data, io->io_Length)) goto failed;
+    } else if (io->io_Command == TD_GETGEOMETRY) {
+        if (!pin(b, w, io->io_Data, sizeof(struct DriveGeometry))) goto failed;
     }
     w->io.io_Actual = high; /* TD64 input survives validation and queueing. */
     io->io_Error = 0;

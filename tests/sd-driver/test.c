@@ -68,6 +68,7 @@ static unsigned bounce_copies, bounce_bytes, refusal_count, allocations, frees;
 static uint8_t *port_buffer(void)
 {
     if (regs[PORT_BUFFER] == (uint32_t)(uintptr_t)base.bounce) return base.bounce;
+    if (regs[PORT_BUFFER] == (uint32_t)(uintptr_t)base.block) return base.block;   /* the RDB search */
     CHECK(regs[PORT_BUFFER] == (uint32_t)(uintptr_t)(transfer_data + transfer_done));
     return transfer_data + transfer_done;
 }
@@ -622,9 +623,12 @@ static void test_boot_unit(void)
     reset(); request(&io, TD_GETGEOMETRY, 0); io.io_Unit = &base.boot_unit;
     io.io_Data = &geometry; io.io_Length = sizeof(geometry);
     run(&io, 0);
-    CHECK(geometry.dg_TotalSectors == 64);
+    CHECK(geometry.dg_TotalSectors == 64 && geometry.dg_Cylinders == 64 && geometry.dg_CylSectors == 1);
+    CHECK(batches == 0);
+    static uint8_t search[16 * SD_SECTOR];
     reset(); request(&io, TD_GETGEOMETRY, 0);
     io.io_Data = &geometry; io.io_Length = sizeof(geometry);
+    transfer(search, sizeof(search), 0, 0);
     run(&io, 0);
     CHECK(geometry.dg_TotalSectors == capacity);
     close_unit(&manager_if, &opener);
@@ -715,6 +719,8 @@ static void test_query(void)
             if (mode == 2) capacity = 0;
             int error = mode == 0 ? (k ? IOERR_BADLENGTH : IOERR_BADADDRESS) :
                         mode == 1 ? IOERR_BADLENGTH : mode == 2 && !k ? TDERR_DiskChanged : 0;
+            static uint8_t search[16 * SD_SECTOR];
+            if (!error && !k) transfer(search, sizeof(search), 0, 0);
             run(&io, error);
             CHECK(io.io_Actual == (error ? 0 : size));
             if (!error && !k) {
@@ -779,18 +785,20 @@ static void test_mode_sense(void)
         {0x3f, 0, 255, 60}, {3, 0, 255, 36}, {4, 0, 255, 36}, {4, 8, 255, 28}, {0x3f, 0, 20, 20}, {0x3f, 0, 0, 60}, {0x04 | 0x40, 0, 255, 36},
     };
     for (size_t k = 0; k < sizeof(t) / sizeof(t[0]); ++k) {
-        reset(); capacity = 16 * 63 * 1000 + 5; memset(cmd, 0, sizeof(cmd)); memset(data, 0xa5, sizeof(data));
+        reset(); capacity = 128 * 64 * 1000 + 5; memset(cmd, 0, sizeof(cmd)); memset(data, 0xa5, sizeof(data));
         cmd[0] = 0x1a; cmd[1] = t[k].dbd; cmd[2] = t[k].page; cmd[4] = t[k].alloc;
         scsi_request(&io, &c, cmd, 6); c.scsi_Data = data; c.scsi_Length = 70;
+        static uint8_t search[16 * SD_SECTOR];
+        transfer(search, sizeof(search), 0, 0);
         run(&io, 0);
         CHECK(c.scsi_Status == 0 && c.scsi_Actual == t[k].n && data[t[k].n] == 0xa5);
         CHECK(data[0] == (t[k].page == 0x3f ? 59 : t[k].dbd ? 27 : 35) && data[3] == (t[k].dbd ? 0 : 8));
-        if (t[k].n == 36 && (t[k].page & 0x3f) == 4)     /* 1000 cylindrow, 16 glowic */
-            CHECK(data[12] == 4 && data[13] == 22 && data[14] == 0 && data[15] == 3 && data[16] == 0xe8 && data[17] == 16);
-        if (t[k].n == 36 && t[k].page == 3)              /* 63 sectors of 512 bytes */
-            CHECK(data[12] == 3 && data[23] == 63 && data[24] == 2 && data[25] == 0);
+        if (t[k].n == 36 && (t[k].page & 0x3f) == 4)     /* 1000 cylindrow, 128 glowic */
+            CHECK(data[12] == 4 && data[13] == 22 && data[14] == 0 && data[15] == 3 && data[16] == 0xe8 && data[17] == 128);
+        if (t[k].n == 36 && t[k].page == 3)              /* 64 sectors of 512 bytes */
+            CHECK(data[12] == 3 && data[23] == 64 && data[24] == 2 && data[25] == 0);
         if (!t[k].dbd && t[k].n >= 12)                   /* descriptor: block count and block size */
-            CHECK(data[5] == 0x0f && data[6] == 0x61 && data[7] == 0x85 && data[10] == 2);
+            CHECK(data[5] == 0x7d && data[6] == 0 && data[7] == 0x05 && data[10] == 2);
     }
     reset(); memset(cmd, 0, sizeof(cmd)); cmd[0] = 0x1a; cmd[2] = 8; cmd[4] = 255;   /* inna strona: odmowa */
     scsi_request(&io, &c, cmd, 6); c.scsi_Data = data; c.scsi_Length = 70;
@@ -1357,6 +1365,71 @@ static void test_last_disk(void)
     puts("PASS: an RDB no longer says 'last disk' where another 0x76 unit follows");
 }
 
+/* An RDB with this geometry in block `at` of an otherwise empty 16-block area */
+static void rdb_geometry(uint8_t *area, unsigned at, uint32_t cylinders, uint32_t sectors, uint32_t heads)
+{
+    uint8_t *b = area + at * SD_SECTOR;
+    const uint32_t values[3] = {cylinders, sectors, heads};
+    uint32_t sum = 0;
+    memset(area, 0, 17 * SD_SECTOR);
+    rigid_disk_block(b, 0x02);
+    for (unsigned v = 0; v < 3; ++v)
+        for (unsigned i = 0; i < 4; ++i)
+            b[64 + 4 * v + i] = (uint8_t)(values[v] >> (24 - 8 * i));
+    memset(b + 8, 0, 4);
+    for (unsigned i = 0; i < 64; ++i) sum += be32_at(b + 4 * i);
+    sum = 0u - sum;
+    b[8] = sum >> 24; b[9] = sum >> 16; b[10] = sum >> 8; b[11] = sum;
+}
+
+/* MODE SENSE and TD_GETGEOMETRY give the geometry of the disk's RDB, else 128 x 64 */
+static void test_geometry(void)
+{
+    static uint8_t disk[17 * SD_SECTOR], search[16 * SD_SECTOR], data[64];
+    static const struct { unsigned at; uint32_t cylinders, sectors, heads, damage, want_heads, want_track, reads; } t[] = {
+        {0, 95703, 63, 16, 0, 16, 63, 1},       /* the usual */
+        {15, 1000, 32, 16, 0, 16, 32, 16},      /* the last block an RDB may be in */
+        {16, 1000, 32, 16, 0, 128, 64, 16},     /* past it */
+        {0, 1000, 63, 16, 1, 128, 64, 16},      /* checksum wrong */
+        {0, 1000, 63, 0, 0, 128, 64, 1},        /* no heads */
+        {0, 1000, 0, 16, 0, 128, 64, 1},        /* no sectors */
+        {0, 10, 63, 256, 0, 128, 64, 1},        /* heads do not fit MODE SENSE */
+        {0, 100000000, 63, 16, 0, 128, 64, 1},  /* bigger than the disk */
+    };
+    const int old_capability = capability;
+    struct IOStdReq io;
+    struct DriveGeometry geometry;
+    struct SCSICmd c;
+    uint8_t cmd[6] = {0x1a, 8, 0x3f, 0, 255, 0};
+    capability = (capability ? capability : 0x53440101) | 16;
+    further = 1; further_sectors[0] = 137782886;
+    for (unsigned u = 0; u < 2; ++u)
+        for (unsigned k = 0; k < sizeof(t) / sizeof(t[0]); ++k) {
+            const uint32_t sectors = u ? further_sectors[0] : 96468992;
+            const uint32_t cylinders = sectors / (t[k].want_heads * t[k].want_track);
+            struct Unit *unit = u ? &base.slice_unit[0] : &base.unit;
+            rdb_geometry(disk, t[k].at, t[k].cylinders, t[k].sectors, t[k].heads);
+            if (t[k].damage) disk[100] ^= 1;
+            reset(); capacity = 96468992; request(&io, TD_GETGEOMETRY, 0); io.io_Unit = unit;
+            io.io_Data = &geometry; io.io_Length = sizeof(geometry);
+            transfer(search, sizeof(search), 0, 0); media = disk; expected_disk = u;
+            run(&io, 0);
+            CHECK(batches == t[k].reads && geometry.dg_TotalSectors == sectors);
+            CHECK(geometry.dg_Heads == t[k].want_heads && geometry.dg_TrackSectors == t[k].want_track);
+            CHECK(geometry.dg_CylSectors == t[k].want_heads * t[k].want_track && geometry.dg_Cylinders == cylinders);
+            reset(); capacity = 96468992; scsi_request(&io, &c, cmd, 6); io.io_Unit = unit;
+            c.scsi_Data = (void *)data; c.scsi_Length = sizeof(data);
+            transfer(search, sizeof(search), 0, 0); media = disk; expected_disk = u;
+            run(&io, 0);
+            /* four bytes of header, page 3 (24 bytes), page 4 */
+            CHECK(c.scsi_Actual == 52 && data[4] == 3 && data[14] == 0 && data[15] == t[k].want_track);
+            CHECK(data[28] == 4 && data[33] == t[k].want_heads);
+            CHECK(((uint32_t)data[30] << 16 | data[31] << 8 | data[32]) == cylinders);
+        }
+    media = NULL; further = 0; capability = old_capability;
+    puts("PASS: MODE SENSE and TD_GETGEOMETRY report the RDB's geometry, else 128 x 64");
+}
+
 int main(int argc, char **argv)
 {
     suite_async = argc > 1 && atoi(argv[1]);
@@ -1370,7 +1443,7 @@ int main(int argc, char **argv)
     CHECK(strstr(base.device.dd_Library.lib_IdString, " 1.7") != NULL);
     CHECK(strstr(resident.rt_IdString, " 1.7") != NULL);
     CHECK(base.async == (suite_async && !SD_FORCE_SYNC));
-    test_completion(); test_rw(); test_query(); test_boot_unit(); test_last_disk();
+    test_completion(); test_rw(); test_query(); test_boot_unit(); test_last_disk(); test_geometry();
     test_mode_sense();
     test_port_max(); test_bounce();
     test_short_cdb(); test_scsi_buffers(); test_scsi_commands();
