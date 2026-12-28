@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* Host test of the part of PiWiFi without AmigaOS: the status as the window shows it, the join request. */
-#define PIWIFI_HOST_TEST
+/* Host test of the part of PiNet without AmigaOS: the status as the window shows it, the join request. */
+#define PINET_HOST_TEST
 #include "status.h"
-#include "piwifi.c"
+#include "pinet.c"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -61,7 +61,7 @@ int main(void)
     assert(!memcmp(join + 2, "home", 4) && !join[6] && !memcmp(join + 34, "12345678", 8) && !join[42]);
     assert(join_request(join, "cafe", "ignored", 0, &why) && join[1] == 0 && !join[34]);
     assert(same("a", "a") && !same("a", "ab") && !same("ab", "a") && same("", ""));
-    puts("PASS PiWiFi status view, lines and join request");
+    puts("PASS PiNet status view, lines and join request");
 
     /* TCP/IP values */
     uint32_t ip = 0; char quad[16];
@@ -96,6 +96,17 @@ int main(void)
         0, 0 };
     assert(default_gateway(routes, 14, 6, 10) == 0xc0a80201);
     assert(default_gateway(routes + 74, 14, 6, 10) == 0 && default_gateway((const uint8_t *)"\0\4\0\0\0", 14, 6, 10) == 0);
-    puts("PASS PiWiFi TCP/IP values, file, carrier and gateway in the routing table");
+    {   /* what a link on DHCP shows: the values in use, nothing for a missing one, nothing without an address */
+        struct ip_set now, again;
+        ip_texts(&now, 0xc000027f, 0xffffff00, 0xc0000201, "192.0.2.1");
+        assert(!strcmp(now.address, "192.0.2.127") && !strcmp(now.mask, "255.255.255.0") && !strcmp(now.gateway, "192.0.2.1")
+               && !strcmp(now.dns, "192.0.2.1") && !now.fixed);
+        ip_texts(&again, 0xc000027f, 0xffffff00, 0xc0000201, "192.0.2.1"); assert(ip_same(&now, &again));
+        ip_texts(&again, 0xc000027f, 0xffffff00, 0, ""); assert(!again.gateway[0] && !again.dns[0] && !ip_same(&now, &again));
+        ip_texts(&again, 0, 0xffffff00, 0xc0000201, "192.0.2.1");
+        assert(!again.address[0] && !again.mask[0] && !again.gateway[0] && !again.dns[0]);
+        ip_texts(&again, 0xc000027f, 0xffffff00, 0xc0000201, "1234567890123456789"); assert(strlen(again.dns) == 15);
+    }
+    puts("PASS PiNet TCP/IP values, file, carrier and gateway in the routing table, values of a link on DHCP");
     return 0;
 }

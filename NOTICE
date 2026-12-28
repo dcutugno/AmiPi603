@@ -29,6 +29,28 @@ WiFiPi.device and Broadcom/OpenBSD headers
   and author notices. Those remain unchanged. The source's reference to Linux
   concerns explicitly ISC-licensed Broadcom headers, not a GPL driver import.
 
+Mesa, as a program of the GL host
+  The archive AmiPi603-gl.tgz of the binary release holds Mesa 26.3.3, built
+  unchanged from its release tarball (https://archive.mesa3d.org/, SHA-256 in
+  tools/build/build-gl.sh), and the libraries it loads as files of Debian 13
+  (arm64), unchanged: the GNU C Library (LGPL-2.1-or-later), libgcc and
+  libstdc++ (GPL-3.0-or-later with the GCC Runtime Library Exception), libdrm
+  and Expat (MIT), zlib. Their versions, the Debian source packages they come
+  from and their licence texts are in LICENSES.txt inside the archive and in
+  AmiPi603-gl-LICENSES.txt beside it; tools/build/build-gl.sh makes both.
+  They are separate programs run by the firmware's user-level host, started
+  from their own files, not linked with the firmware.
+  The server (drivers/gl/server.c) and minigl.library (drivers/gl/os4) are
+  AmiPi603 code, MPL-2.0. The order of the library's functions is read from
+  the header of the MiniGL development files at build time; that header is
+  not included.
+
+GLU tessellator
+  drivers/gl/os4/libtess is the tessellator of the OpenGL Utility Library
+  (GLU 9.0.3, https://gitlab.freedesktop.org/mesa/glu), unchanged, under the
+  SGI Free Software License B, version 2.0; each file carries the notice.
+  Copyright (C) 1991-2000 Silicon Graphics, Inc.
+
 Other inherited Emu68 components
   libdeflate: Eric Biggers, MIT; https://github.com/ebiggers/libdeflate
   Revision bd925ae68e99f65d69f20181cb845aaba5c8f098.

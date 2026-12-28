@@ -37,15 +37,35 @@ link "$ROOT/tools/build/os4.ld" "$OUT/w3dtest.o" '' "$OUT/w3dtest"
 # SoftComposite: CompositeTagList on the CPU for the RTG card (SDL2 windows), started from S:User-Startup
 compile -c "$ROOT/drivers/rtg/softcomp.c" -o "$OUT/softcomp.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/softcomp.o" '' "$OUT/SoftComposite"
+# The 3D driver over Mesa: minigl.library, which sends the OpenGL calls of AmigaOS programs to Mesa's driver on the
+# Pi 5's GPU, and GLLib, which loads it at start-up where the firmware has the GL host. The order of the library's
+# functions is read from the header of the MiniGL development files: set MINIGL to their interfaces/minigl.h
+# (without it this part is left out). GLU's tessellator is the code of SGI as it is (drivers/gl/os4/libtess).
+if [ -n "${MINIGL:-}" ]; then
+    GL="$ROOT/drivers/gl"; mkdir -p "$OUT/gl"; T=
+    python3 "$GL/gen.py" "$GL/calls.def" "$OUT/gl"
+    python3 "$GL/os4/gen_minigl.py" "$MINIGL" "$GL/os4/minigl.c" "$OUT/gl/minigl_gen.h" "$GL/client.h" "$OUT/gl/calls_client.h"
+    for f in libtess/dict libtess/geom libtess/mesh libtess/normal libtess/priorityq libtess/render libtess/sweep \
+             libtess/tess libtess/tessmono libtess-os4/os4; do
+        compile -w -I"$GL/os4/libtess-os4" -I"$GL/os4/libtess" -c "$GL/os4/$f.c" -o "$OUT/gl/${f#*/}.o"; T="$T $OUT/gl/${f#*/}.o"
+    done
+    compile -Wno-unused-function -I"$OUT/gl" -I"$GL" -c "$GL/os4/minigl.c" -o "$OUT/gl/minigl.o"
+    # shellcheck disable=SC2086
+    "$LD" -m elf32ppc -static --emit-relocs -T "$ROOT/drivers/rtg/os4.ld" "$OUT/gl/minigl.o" $T "$G" -o "$OUT/minigl.library"
+    compile -I"$OUT/gl" -I"$GL" -c "$GL/os4/gllib.c" -o "$OUT/gl/gllib.o"
+    link "$ROOT/tools/build/os4.ld" "$OUT/gl/gllib.o" '' "$OUT/GLLib"
+    compile -I"$OUT/gl" -I"$GL" -c "$ROOT/tests/gl/mgltest.c" -o "$OUT/gl/mgltest.o"
+    link "$ROOT/tools/build/os4.ld" "$OUT/gl/mgltest.o" '' "$OUT/MGLTest"
+fi
 # PiMon: the monitor of the Pi, the AmigaOS tasks and the system
 compile -isystem "$SDK/base/Include/netinclude" -c "$ROOT/apps/pimon/pimon.c" -o "$OUT/pimon.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/pimon.o" '' "$OUT/PiMon"
 # AmiPi603Update: the release updater (bsdsocket and AmiSSL from the SDK)
 compile -isystem "$SDK/base/Include/netinclude" -c "$ROOT/apps/update/AmiPi603Update.c" -o "$OUT/update.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/update.o" '' "$OUT/AmiPi603Update"
-# PiWiFi: the Wi-Fi networks and the TCP/IP values of the cable and of Wi-Fi (bsdsocket from the SDK)
-compile -isystem "$SDK/base/Include/netinclude" -c "$ROOT/apps/piwifi/piwifi.c" -o "$OUT/piwifi.o"
-link "$ROOT/tools/build/os4.ld" "$OUT/piwifi.o" '' "$OUT/PiWiFi"
+# PiNet: the Wi-Fi networks and the TCP/IP values of the cable and of Wi-Fi (bsdsocket from the SDK)
+compile -isystem "$SDK/base/Include/netinclude" -c "$ROOT/apps/pinet/pinet.c" -o "$OUT/pinet.o"
+link "$ROOT/tools/build/os4.ld" "$OUT/pinet.o" '' "$OUT/PiNet"
 # PiBench (Workbench) and GuestBench (Shell): memory, MMU, task switch, integer, floating point and 68k call timings
 compile -DAMB_OS4 -c "$ROOT/apps/pibench/guest/amigaos4/gui.c" -o "$OUT/pibench.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/pibench.o" '' "$OUT/PiBench"
@@ -58,7 +78,7 @@ python3 "$ROOT/tools/build/make-icon.py" "$OUT/Install-Amelinium.info"      # th
 # ... and the versions of the programs, from their own version texts
 # (and where Update-AmiPi603 puts each: AmiPi603Update reads the installed version there. A new program is a line
 # here and its lines in Update-AmiPi603; the updater takes its list from this file)
-for at in SYS:Utilities/AmiPi603Update SYS:Utilities/PiMon SYS:Utilities/PiWiFi SYS:C/wifistatus SYS:Utilities/Install-Amelinium \
+for at in SYS:Utilities/AmiPi603Update SYS:Utilities/PiMon SYS:Utilities/PiNet SYS:C/wifistatus SYS:Utilities/Install-Amelinium \
           SYS:Utilities/PiBench SYS:C/GuestBench; do
     p=${at##*/}
     v=$(LC_ALL=C grep -a -o "\$VER: $p [0-9][0-9]*\.[0-9][0-9]*" "$OUT/$p" | head -n 1)

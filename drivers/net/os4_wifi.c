@@ -3,7 +3,7 @@
  * amigappc-net.device - SANA-II device of AmigaOS 4 for the network port of
  * the Blizzard PPC model of the AmigaPPC fork of Emu68 (src/boards/wifi_port.c).
  * The radio of the Raspberry Pi is on the ARM side; this device moves Ethernet
- * frames and hands over the network to join: the one saved by PiWiFi in
+ * frames and hands over the network to join: the one saved by PiNet in
  * ENVARC:AmiPi603/WiFi when the unit is opened, or one sent with WIFI_JOIN.
  *
  * One unit. Clients have to bring a native copy hook (S2_SANA2HOOK), as
@@ -244,7 +244,7 @@ static void receiver(struct net_base *b)
     }
 }
 
-/* The network saved by PiWiFi goes to the port, once; a start of the system then waits for its link, so that
+/* The network saved by PiNet goes to the port, once; a start of the system then waits for its link, so that
    the stack does not ask for an address before the radio has joined. */
 static void saved_network(struct net_base *b)
 {

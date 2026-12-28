@@ -55,6 +55,7 @@
 #if PPC_BOARD
 
 #include <stdint.h>
+#include "ramblack.h"
 #include "support.h"
 
 #ifdef BCM2712
@@ -100,6 +101,11 @@ enum { ST_OK, ST_ABSENT, ST_RANGE, ST_IO, ST_RETRY, ST_TIMEOUT, ST_CARD, ST_PROT
 
 #ifndef PPC_SD_BOOT
 #define PPC_SD_BOOT 0
+#endif
+/* The highest EMMC2 clock the firmware's answer is believed at. The raspi4b of QEMU answers 700 MHz: the bench
+   (tests/jit/os4.sh) builds with a higher bound. */
+#ifndef SD_CLOCK_MAX
+#define SD_CLOCK_MAX 300000000u
 #endif
 #ifndef PPC_SD_SLICES
 #define PPC_SD_SLICES 1
@@ -163,9 +169,9 @@ void BPPCSDIRQ(void);                          /* recomputes current cause under
 void BPPCSDClearLocked(void);                  /* SDResume already holds board_lock */
 static void slot_lock(void)
 {
-    while (__atomic_test_and_set(&sd_copy_lock, __ATOMIC_ACQUIRE)) asm volatile("yield");
+    while (bb_take(&sd_copy_lock,1)) asm volatile("yield");
 }
-static void slot_unlock(void) { __atomic_clear(&sd_copy_lock, __ATOMIC_RELEASE); }
+static void slot_unlock(void) { bb_drop(&sd_copy_lock,1); }
 static uint32_t slot_state(void) { return __atomic_load_n(&sd_state, __ATOMIC_ACQUIRE); }
 static void set_state(uint32_t state) { __atomic_store_n(&sd_state, state, __ATOMIC_RELEASE); }
 static void wake_worker(void) { asm volatile("dsb ishst; sev" ::: "memory"); }
@@ -185,10 +191,10 @@ static uint8_t sd_mmio_lock;
 static uint32_t gate(void) { return __atomic_load_n(&sd_gate, __ATOMIC_ACQUIRE); }
 static void mmio_lock(void)
 {
-    while (__atomic_test_and_set(&sd_mmio_lock, __ATOMIC_ACQUIRE))
+    while (bb_take(&sd_mmio_lock,2))
         asm volatile("yield");
 }
-static void mmio_unlock(void) { __atomic_clear(&sd_mmio_lock, __ATOMIC_RELEASE); }
+static void mmio_unlock(void) { bb_drop(&sd_mmio_lock,2); }
 static inline uint32_t rd(int reg)
 {
     uint32_t value;
@@ -551,6 +557,9 @@ static int transfer_data(uint32_t cmd, uint32_t arg, uint32_t count, uint32_t bl
 /* Sectors [lba, lba + count) of the card to or from the buffer */
 static int transfer(uint32_t lba, uint32_t count, uint8_t *buffer, int write)
 {
+#if PI5_BLACKBOX
+    BB_W(rdbb.sd,lba);
+#endif
     const uint32_t cmd = write ? (count > 1 ? CMD(25, WRITEN) : CMD(24, WRITE1)) : (count > 1 ? CMD(18, READN) : CMD(17, READ1));
     return transfer_data(cmd, block_addressed ? lba : lba * 512, count, 512, buffer, write);
 }
@@ -636,7 +645,7 @@ static int card_init_once(void)
        is still right; the start-up sample is not, so without one the card stays down this time. */
     /* The firmware reports the PLL's real rate, not a round number: 250000496 Hz on one Pi 4 Model B.
        The bounds only catch a failed mailbox call; the divider copes with any rate inside them. */
-    const int rate_ok = rate >= 10000000 && rate <= 300000000;
+    const int rate_ok = rate >= 10000000 && rate <= SD_CLOCK_MAX;
     if (!rate_ok && clock_refreshed) rate = base_clock;
     else if (!rate_ok)
         return failure(ST_IO);
@@ -1133,6 +1142,11 @@ static int published_range(uint32_t disk, uint32_t lba, uint32_t count)
 static uint32_t execute(uint32_t disk, uint32_t lba, uint32_t count, int write)
 {
     uint32_t first;
+#ifdef SD_WRITE_DISCARD
+    /* Trial builds: nothing is written to the card. A write is accepted and dropped (a refused one stops the start
+       of the system), so the guest reads the old sectors back: for short sessions only. */
+    if (write) return latched || !drive_size ? ST_IO : ST_OK;
+#endif
     if (latched) return io_error ? io_error : ST_IO;
     if (!tried) { io_error = 0; card_init(); }
     if (!drive_size) return io_error ? io_error : ST_ABSENT;

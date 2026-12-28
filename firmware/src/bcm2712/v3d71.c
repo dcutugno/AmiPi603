@@ -98,6 +98,7 @@ static int errors(void)
            (readRegister(V3D_CORE + INT_STS) & 0x3c);
 }
 
+static int startGpu(void);
 static int initGpu(void)
 {
     __atomic_store_n(&diag[1], 1, __ATOMIC_RELAXED);
@@ -134,6 +135,13 @@ static int initGpu(void)
     audioFlush((uintptr_t)arena, V3D_GUEST_BYTES);
     audioFlush((uintptr_t)gpu.page_table, V3D_PT_BYTES);
     audioFlush((uintptr_t)gpu.scratch, 4096);
+    return startGpu();
+}
+
+/* The GPU's registers for the tables and the arena initGpu() made: at the start, and again after the user host
+   (aarch64/user_host.c) had the GPU for one of its programs and left it reset with tables of its own. */
+static int startGpu(void)
+{
     writeRegister(V3D_MAP_BASE + INT_CLR, UINT32_MAX);
     writeRegister(V3D_CORE + INT_CLR, UINT32_MAX);
     writeRegister(V3D_MAP_BASE + MMU_PT_PA_BASE, (uint32_t)(gpu.pt_phys >> 12));
@@ -236,6 +244,26 @@ void v3dGuestService(void)
     unsigned result = RTG3D_GPU_ERROR;
     unsigned tile_head = 0;
     if (gpu.failed) goto done;
+#if USER_HOST
+    {   /* One user of the GPU at a time (see user_host.c). While a program of the host has it, a call ends as a batch
+           that was dropped: nothing went to the GPU, and nothing is held against the driver. */
+        extern volatile int user_gpu_taken, user_gpu_other, user_gpu_lost;
+        extern void bcm2712_v3d_reset(void);
+
+        __atomic_store_n(&user_gpu_other, 1, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&user_gpu_taken, __ATOMIC_SEQ_CST)) {
+            result = V71_DRAINED;
+            goto done;
+        }
+        if (__atomic_exchange_n(&user_gpu_lost, 0, __ATOMIC_SEQ_CST)) {
+            bcm2712_v3d_reset();
+            if (v3d_guest_io.op != 1 && gpu.page_table) {       /* op 1 sets it up itself below */
+                if (startGpu()) goto fault;
+                kprintf("[V3D] BCM2712 set up again after a program of the user host\n");
+            }
+        }
+    }
+#endif
     __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(gpu.frequency));
     v3d_guest_io.frequency = gpu.frequency;
     v3d_guest_io.bin_ticks = v3d_guest_io.render_ticks = 0;
@@ -371,6 +399,12 @@ fault:
                 diag[23], diag[20], diag[16], diag[19], v3d_guest_io.bcl_bytes);
     }
 done:
+#if USER_HOST
+    {
+        extern volatile int user_gpu_other;
+        __atomic_store_n(&user_gpu_other, 0, __ATOMIC_SEQ_CST);
+    }
+#endif
     v3d_guest_io.result = result;
     __atomic_store_n(&v3d_guest_io.request, 3, __ATOMIC_RELEASE);
 }

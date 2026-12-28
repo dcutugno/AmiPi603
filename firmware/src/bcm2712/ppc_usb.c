@@ -5,6 +5,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 #include "config.h"
+#include "ramblack.h"
 #if PPC_BOARD && PI5_USB && PPC_USB
 #define BCM2712_RP1_NO_SUPPORT
 #include "bcm2712_rp1.h"
@@ -321,6 +322,9 @@ void USBUnavailable(void) { __atomic_store_n(&enabled, 0, __ATOMIC_RELEASE); }
 
 uint32_t USBPort(uint32_t off, int size, int write, uint32_t value)
 {
+#if PI5_BLACKBOX
+    if(write) BB_W(rdbb.usb,off);
+#endif
 #if PI5_USB_HOST_ONLY
     /* Keep APUS absent throughout boot and hotplug. Only the diagnostic
        aperture may expose host status to the guest. */
@@ -357,6 +361,9 @@ void USBWorker(void)
 #endif
     uint64_t next = 0, refresh = 0, input = 0;
     for (;;) {
+#if PI5_BLACKBOX
+        bb_beat();
+#endif
         service(NULL);
         uint64_t now = micros(NULL);
         if (now >= input) {

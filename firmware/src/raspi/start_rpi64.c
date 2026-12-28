@@ -366,6 +366,24 @@ void ScreenLogPut(uint8_t c)
     }
 }
 
+/* Before every change of the display: the VideoCore takes the buffer of the start screen back then. Text written
+   there afterwards went over the VideoCore's own data (seen on the CM4: it stopped for good inside a later change of
+   the mode, once enough lines had been logged). A character another core is still writing gets a millisecond, then
+   the caches let go of the buffer. */
+void ScreenLogEnd(void)
+{
+    uint64_t start, now, frequency;
+
+    if (!screen_log)
+        return;
+    __atomic_store_n(&screen_log, 0, __ATOMIC_SEQ_CST);
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(frequency));
+    __asm__ volatile("isb; mrs %0, CNTPCT_EL0" : "=r"(start));
+    do __asm__ volatile("isb; mrs %0, CNTPCT_EL0" : "=r"(now)); while (now - start < frequency / 1000);
+    if (framebuffer)
+        arm_flush_cache(0xffffff9000000000ULL + (uintptr_t)framebuffer, fb_height * pitch);
+}
+
 void display_logo()
 {
     uint16_t *fb;

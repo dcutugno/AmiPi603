@@ -11,6 +11,10 @@
 
 #define restrict __restrict__
 
+
+#if PI5_RAMPERF
+#include "ramperf.h"
+#endif
 #include <emu68/List>
 #include <emu68/Node>
 #include <emu68/LRUCache>
@@ -2298,6 +2302,10 @@ PPCTranslationUnit *PPC_GetTranslationUnit(uint32_t *ppccodeptr)
 
     ctx->JIT_UNIT_COUNT++;
     ctx->JIT_CACHE_MISS++;
+#if PI5_RAMPERF
+    rd_compile(unit->ptu_CompileTime);
+#endif
+
 
     if (debug) {
         kprintf("[PPC] Block checksum: %08x, Fingerprint: %08x\n", unit->ptu_CRC32, unit->ptu_Fingerprint);

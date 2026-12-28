@@ -585,12 +585,50 @@ uint32_t RTGShot(uint32_t y, uint32_t x, uint32_t count, uint32_t step, uint8_t 
 }
 
 /* On the core of the 68k while it is held. 0: nothing to show, the caller may sleep */
+#if !PI5_RTG
+static struct view shown;       /* what the HDMI framebuffer was made for */
+static uint8_t *fb;
+static uint32_t fb_pitch;
+#if USER_HOST
+/* A rectangle of the guest's picture for another painter on this core (the finished pictures of the user host's
+   GPU, aarch64/user_host.c): RTGFrame() leaves it alone until it is given back or the guest shows another screen.
+   rtg_size(): the guest's screen in the framebuffer, width << 16 | height, 0 if there is none or it has 8 bits.
+   rtg_hole(): where the rectangle's first pixel is in the framebuffer and the framebuffer's pitch, 0 if it does
+   not fit. Pixels have rtg_bytes() bytes: 2 (red 5, green 6, blue 5, low byte first) or 4 (blue, green, red, unused). */
+static struct { uint32_t x, y, w, h; } hole;
+
+unsigned rtg_size(void) { return fb && shown.depth != 8 ? shown.size : 0; }
+unsigned rtg_bytes(void) { return shown.depth / 8; }
+uint8_t *rtg_hole(unsigned x, unsigned y, unsigned w, unsigned h, uint32_t *pitch)
+{
+    const uint32_t width = shown.size >> 16, height = shown.size & 0xffff;
+
+    if (!rtg_size() || !w || !h || x > width || w > width - x || y > height || h > height - y) return 0;
+    hole.x = x; hole.y = y; hole.w = w; hole.h = h;
+    *pitch = fb_pitch;
+    return fb + (uint64_t)y * fb_pitch + x * (shown.depth / 8);
+}
+void rtg_hole_off(void) { hole.w = 0; }
+/* A pixel of the framebuffer as it is shown (for tests, from the monitor port): 0x00RRGGBB, 0xff000000 if there is none */
+uint32_t rtg_pixel(unsigned x, unsigned y)
+{
+    const uint8_t *p;
+
+    if (!rtg_size() || x >= shown.size >> 16 || y >= (shown.size & 0xffff)) return 0xff000000u;
+    p = fb + (uint64_t)y * fb_pitch + x * (shown.depth / 8);
+    if (shown.depth == 16) {
+        const uint32_t c = p[0] | p[1] << 8, r = c >> 11, g = c >> 5 & 63, b = c & 31;
+
+        return (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
+    }
+    return p[2] << 16 | p[1] << 8 | p[0];
+}
+#endif
+#endif
+
 int RTGFrame(void)
 {
 #if !PI5_RTG
-    static struct view shown;
-    static uint8_t *fb;
-    static uint32_t fb_pitch;
     uint32_t width, height, row;
 #endif
     static uint64_t next;
@@ -629,8 +667,15 @@ int RTGFrame(void)
         struct Size sz = { width, height };
         void *base = NULL;
 
+        /* The framebuffer is written through a cached view, and the VideoCore takes its memory back at the change:
+           rows still in the caches must not be written over that later. */
+        if (fb)
+            arm_flush_cache((uintptr_t)fb, (shown.size & 0xffff) * fb_pitch);
         shown = v;
         fb = NULL;
+#if USER_HOST
+        hole.w = 0;
+#endif
         if ((v.depth == 8 || v.depth == 16 || v.depth == 32) && width >= 320 && width <= 1920 && height >= 200 && height <= 1200)
         {
             display_depth = v.depth == 8 ? 16 : v.depth;     /* 8 bits are shown as RGB565 through the palette */
@@ -649,8 +694,19 @@ int RTGFrame(void)
     {
         for (uint32_t y = 0; y < height; y++)
         {
-            uint32_t src = v.offset + y * v.pitch, left = row;
-            uint8_t *dst = fb + (uint64_t)y * fb_pitch;
+            /* A row in one piece, or in the two pieces beside a rectangle that is another painter's (16 and 32 bits) */
+            uint32_t from = 0, to = row;
+#if USER_HOST
+            const int cut = hole.w && y >= hole.y && y - hole.y < hole.h;
+
+            if (cut) to = hole.x * (v.depth / 8);
+#else
+            const int cut = 0;
+#endif
+            for (int piece = 0; piece < 1 + cut; piece++)
+            {
+            uint32_t src = v.offset + y * v.pitch + from, left = to - from;
+            uint8_t *dst = fb + (uint64_t)y * fb_pitch + (v.depth == 8 ? 2 * from : from);
 
             while (left)
             {
@@ -667,6 +723,10 @@ int RTGFrame(void)
                 } else if (page)
                     copy_up(dst, page + (src & 4095), n);
                 src += n; dst += v.depth == 8 ? 2 * n : n; left -= n;
+            }
+#if USER_HOST
+            from = (hole.x + hole.w) * (v.depth / 8); to = row;
+#endif
             }
         }
     }

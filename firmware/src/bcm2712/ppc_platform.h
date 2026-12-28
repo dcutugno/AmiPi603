@@ -18,6 +18,12 @@ static inline int pi5_board_fits(uint64_t base, uint64_t size, uint64_t bytes)
            bytes <= size - (PI5_BPPC_BASE - base);
 }
 
+/* The extra memory of the PPC lies in what is left of the first block, clear of the Pi's low megabytes. */
+static inline int pi5_extra_fits(uint64_t base, uint64_t size, uint64_t pa, uint64_t bytes)
+{
+    return pa >= base && pa >= 0x04000000ULL && bytes <= base + size - pa && pa <= base + size;
+}
+
 static inline unsigned pi5_boot_core(unsigned index)
 {
     /* Service the board and fan first, then SD, then PPC. */

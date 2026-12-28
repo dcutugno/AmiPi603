@@ -2,8 +2,21 @@
 
 The most important changes of each release. The full notes, with what was tested and what is known, are in [docs/RELEASE.md](docs/RELEASE.md).
 
+## 0.4.1
+- 1584 MiB of memory for AmigaOS, without Zorro cards, on the Raspberry Pi 5, Compute Module 5, Raspberry Pi 4 and Compute Module 4 with 2 GB or more. A Pi 4 with 1 GB keeps 512 MiB.
+- A 3D driver over Mesa on the same boards: MiniGL programs reach the GPU through Mesa's V3D driver on the ARM (`minigl.library` in `Libs/AmiPi603/`, loaded by `C:GLLib`; the system's MiniGL stays). Quake II 156 against 30 frames per second at 640x480 on a Compute Module 5; Quake III Arena runs (124 frames per second there, 47 on a Compute Module 4).
+- AmiPi603Update 1.4 writes the archive of the 3D driver with the firmware and installs a release zip from a disk, a USB drive for example, without a network ("From file...", or `FILE` from a Shell).
+- Fixed: the firmware's view of memory ended far past the board's memory, on the Pi 5 and the Pi 4.
+- Fixed: on the Pi 4 the firmware waited for ever when the VideoCore did not answer; the on-screen log now ends at the first change of the display.
+- AmiPi603Update: "Update all..." asks whether to update the firmware too; before, it always did.
+- Fixed: AmiPi603Update could read a firmware file back before AmigaOS had written all of it, and refuse a good file ("does not read back").
+- New program: PiBench (Workbench) and GuestBench (Shell), the benchmark that was the separate ppc-mmu-bench project, with three new tests: integer work (G13), floating point work (G14) and a call of 68k code from PowerPC code (G15).
+- Install-Amelinium 1.1 puts the browser's icon on the desktop.
+- PiWiFi is now PiNet (1.2). It sets the clock from a time server as soon as the network is there, and then every six hours: a board without a clock chip starts with an old date, and AmiPi603Update then fails with a certificate error. The time server of the Time preferences is asked first, pool.ntp.org second; the time zone is the one of the Timezone preferences, and a change there corrects the clock at once.
+- PiNet shows the address, netmask, gateway and name server a link got from DHCP.
+- Updating renames the program: the old PiWiFi file goes, its icon and its line in `S:Network-Startup` move to PiNet.
+
 ## 0.4.0
-- Added to the 0.4.0 packages on 26 December 2026: PiBench (Workbench) and GuestBench (Shell), the benchmark that was the separate ppc-mmu-bench project, with three new tests: integer work (G13), floating point work (G14) and a call of 68k code from PowerPC code (G15). AmiPi603Update lists both; firmware and drivers are unchanged.
 - USB keyboards and mice (boot protocol) as the Amiga's own keyboard and mouse, on every supported Pi.
 - USB hubs, nested too; devices can be plugged in and out while AmigaOS runs.
 - USB storage read and write on the Raspberry Pi 5.

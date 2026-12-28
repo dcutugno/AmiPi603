@@ -24,6 +24,7 @@
 #if PPC_BOARD
 
 #include <stdint.h>
+#include "ramblack.h"
 #include "support.h"
 #include "mmu.h"
 #include "M68k.h"
@@ -69,7 +70,7 @@
 */
 #define HOLE_START  0x40e00000u
 #define HOLE_END    0x41000000u
-#define HOLE_HOST   (RAM_SIZE + 0x00e00000u)    /* right behind the memory of the board */
+#define HOLE_HOST   BPPC_HOLE_HOST              /* right behind the memory of the board */
 #endif
 /* an address in the memory of the board; a pointer is good to the end of its part (the ends of the hole) */
 #ifdef HOLE_START
@@ -176,9 +177,16 @@ static inline uint32_t get(int word) { return LE32(bppc_page[word]); }
 static inline void put(int word, uint32_t value) { bppc_page[word] = LE32(value); }
 #endif
 
+#if PPC_ENGINE_OWN
+void ppc_own_kick(void);        /* the engine of src/ppc chains its blocks: an event has to reach its event word */
+#else
+static inline void ppc_own_kick(void) { }
+#endif
+
 static void event(void)
 {
     put(BR_EVENT_SEQ, get(BR_EVENT_SEQ) + 1);
+    ppc_own_kick();
     asm volatile("dsb ishst; sev" ::: "memory");
 }
 
@@ -186,7 +194,14 @@ static void event(void)
 static void regions(void)
 {
     static const uint32_t fixed[][3] = {
+#if BPPC_EXTRA_RAM
+        /* PPC only: the extra memory goes in front of the last megabyte of the board, which moves up behind it */
+        { RAM_BASE, RAM_SIZE - 2 * MAP_SIZE, RAM_BASE },
+        { RAM_BASE + RAM_SIZE - 2 * MAP_SIZE, BPPC_EXTRA_RAM, BPPC_EXTRA_VA },
+        { RAM_BASE + RAM_SIZE - 2 * MAP_SIZE + BPPC_EXTRA_RAM, 2 * MAP_SIZE, RAM_BASE + RAM_SIZE - 2 * MAP_SIZE },
+#else
         { RAM_BASE, RAM_SIZE, RAM_BASE },       /* third word: where it is in the address space of the 68k */
+#endif
         { 0x00f00000, 0x00040000, 0x00f00000 },
         { 0x00f80000, 0x00080000, 0x00f80000 },
     };
@@ -202,6 +217,7 @@ static void regions(void)
     put(BR_REGION_COUNT, n + 1);
     put(BR_MAP_SEQ, get(BR_MAP_SEQ) + 1);
     put(BR_EVENT_SEQ, get(BR_EVENT_SEQ) + 1);       /* the PPC looks at the map only after an event */
+    ppc_own_kick();
 
     /* The 68k sees the same alias: the two CPUs pass their messages through it */
     mmu_map(RAM_HOST + CARD_SIZE - (maprom ? 2 : 1) * MAP_SIZE, 0xfff00000, MAP_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
@@ -262,8 +278,45 @@ static void rethink(void)
     }
 }
 
+#if BPPC_OS4_HEAPS
+#include "os4_heaps.h"
+
+static uint32_t guest_get32(uint32_t a) { const uint8_t *m = BOARD_RAM(a); return ((uint32_t)m[0] << 24) | (m[1] << 16) | (m[2] << 8) | m[3]; }
+static void guest_put32(uint32_t a, uint32_t v) { uint8_t *m = BOARD_RAM(a); m[0] = v >> 24; m[1] = v >> 16; m[2] = v >> 8; m[3] = v; }
+static uint32_t os4_sum(uint32_t sum, uint32_t a)
+{
+    const uint32_t w = guest_get32(a);
+    for (int k = 24; k >= 0; k -= 8) sum = (sum ^ (w >> k & 0xff)) * 16777619u;
+    return sum;
+}
+
+/*
+    Called when the PPC is started: the heap ranges of os4_heaps.h go into the loaded kernel, and the free memory in
+    its boot information grows by BPPC_EXTRA_RAM. Only for the kernel the sum names, and only while the boot
+    information still ends at the last megabyte of the board: a second start finds the words changed and leaves all
+    of it alone.
+*/
+static void os4_heaps(void)
+{
+    const unsigned n = sizeof os4_word / sizeof os4_word[0];
+    uint32_t sum = 0x811c9dc5u, end = 0;
+
+    for (unsigned i = 0; i < sizeof os4_check / sizeof os4_check[0]; i++) sum = os4_sum(sum, os4_check[i]);
+    for (unsigned i = 0; i < n; i++) sum = os4_sum(sum, os4_word[i].addr);
+    if (sum != OS4_SUM) return;
+    for (uint32_t k = 52; k <= 68; k += 4) end += guest_get32(OS4_BOOT_AREA + k);
+    if (end != RAM_BASE + RAM_SIZE - 2 * MAP_SIZE) return;
+    for (unsigned i = 0; i < n; i++) guest_put32(os4_word[i].addr, os4_word[i].value);
+    guest_put32(OS4_BOOT_AREA + 68, guest_get32(OS4_BOOT_AREA + 68) + BPPC_EXTRA_RAM);
+    kprintf("[BPPC] AmigaOS 4.1 heaps: %d words replaced, %d MiB added\n", n, BPPC_EXTRA_RAM >> 20);
+}
+#endif
+
 static void ppc_run(int run, int reset)
 {
+#if BPPC_OS4_HEAPS
+    if (run) os4_heaps();
+#endif
     if (run) SDResume();                       /* software only, never waits under board_lock */
     if (reset)
         put(BR_RESET_SEQ, get(BR_RESET_SEQ) + 1);
@@ -459,10 +512,43 @@ enum { SIEN = 0x03, SFBR = 0x08, SBCL = 0x0b, DSTAT = 0x0c, SSTAT0 = 0x0d, DSA =
 static uint8_t ncr[64];
 static int ncr_waiting;                 /* SCRIPTS stopped in WAIT RESELECT, SIGP continues them */
 
+/* Where a piece of the PPC's memory is in the Pi's memory, by the rows of regions(); 0 if it is not there in one piece */
+static uint64_t ram_host(uint32_t a)
+{
+#if BPPC_EXTRA_RAM
+    const uint32_t top = RAM_BASE + RAM_SIZE - 2 * MAP_SIZE;
+
+    if (a >= top)
+        return a - top < BPPC_EXTRA_RAM ? BPPC_EXTRA_PA + (a - top) : (uint64_t)(BOARD_RAM(a - BPPC_EXTRA_RAM) - KERNEL(0));
+#endif
+    return (uint64_t)(BOARD_RAM(a) - KERNEL(0));
+}
+
+uint64_t BPPCRamHost(uint32_t address, uint32_t bytes)
+{
+    const uint64_t size = (uint64_t)RAM_SIZE + BPPC_EXTRA_RAM;
+
+    if (!bytes || address < RAM_BASE || address - RAM_BASE >= size || bytes > size - (address - RAM_BASE))
+        return 0;
+    return ram_host(address + (bytes - 1)) - ram_host(address) == bytes - 1 ? ram_host(address) : 0;
+}
+
 static uint32_t ncr_get32(int reg) { return ncr[reg] | (ncr[reg + 1] << 8) | (ncr[reg + 2] << 16) | ((uint32_t)ncr[reg + 3] << 24); }
 static void ncr_put32(int reg, uint32_t v) { for (int i = 0; i < 4; i++) ncr[reg + i] = v >> (8 * i); }
-static int ncr_in_ram(uint32_t a, uint32_t n) { return a >= RAM_BASE && a + n <= RAM_BASE + RAM_SIZE; }
-static uint32_t ncr_mem32(uint32_t a) { const uint8_t *m = BOARD_RAM(a); return ((uint32_t)m[0] << 24) | (m[1] << 16) | (m[2] << 8) | m[3]; }
+/* The controller is driven by the PPC and gets the addresses of the PPC: the same layout as regions() */
+#if BPPC_EXTRA_RAM
+#define NCR_RAM_SIZE (RAM_SIZE + BPPC_EXTRA_RAM)
+static uint8_t *ncr_ram(uint32_t a)
+{
+    const uint32_t top = RAM_BASE + RAM_SIZE - 2 * MAP_SIZE;
+    return a < top ? BOARD_RAM(a) : a - top < BPPC_EXTRA_RAM ? KERNEL(BPPC_EXTRA_PA + (a - top)) : BOARD_RAM(a - BPPC_EXTRA_RAM);
+}
+#else
+#define NCR_RAM_SIZE RAM_SIZE
+#define ncr_ram(a) BOARD_RAM(a)
+#endif
+static int ncr_in_ram(uint32_t a, uint32_t n) { return a >= RAM_BASE && n <= NCR_RAM_SIZE && a - RAM_BASE <= NCR_RAM_SIZE - n; }
+static uint32_t ncr_mem32(uint32_t a) { return ((uint32_t)*ncr_ram(a) << 24) | (*ncr_ram(a + 1) << 16) | (*ncr_ram(a + 2) << 8) | *ncr_ram(a + 3); }
 
 static void ncr_irq(void)
 {
@@ -489,9 +575,9 @@ static void ncr_run(void)
             if (!ncr_in_ram(arg, n))
                 break;
             if (ncr_in_ram(dst, n))
-                for (uint32_t i = 0; i < n; i++) BOARD_RAM(dst)[i] = BOARD_RAM(arg)[i];
+                for (uint32_t i = 0; i < n; i++) *ncr_ram(dst + i) = *ncr_ram(arg + i);
             else if ((dst & 0xffffffc0) == 0x00f40000 && (dst & 0x3f) + n <= 64)
-                for (uint32_t i = 0; i < n; i++) ncr[((dst + i) & 0x3f) ^ 3] = BOARD_RAM(arg)[i];
+                for (uint32_t i = 0; i < n; i++) ncr[((dst + i) & 0x3f) ^ 3] = *ncr_ram(arg + i);
             else
                 break;
             pc += 12;
@@ -561,7 +647,7 @@ static uint32_t ncr_access(uint32_t offset, int size, int write, uint32_t value)
     uint32_t result = 0;
     int start = 0;
 
-    while (__atomic_test_and_set(&board_lock, __ATOMIC_ACQUIRE))
+    while (bb_take(&board_lock,0))
         asm volatile("yield");
     for (int i = 0; i < size; i++)
     {
@@ -592,7 +678,7 @@ static uint32_t ncr_access(uint32_t offset, int size, int write, uint32_t value)
     }
     if (start)
         ncr_run();
-    __atomic_clear(&board_lock, __ATOMIC_RELEASE);
+    bb_drop(&board_lock,0);
     return result;
 }
 #endif
@@ -648,13 +734,13 @@ static uint32_t board_access(uint32_t addr, int size, int write, uint32_t value,
     {
         if (size != 1)
             return 0;
-        while (__atomic_test_and_set(&board_lock, __ATOMIC_ACQUIRE))
+        while (bb_take(&board_lock,0))
             asm volatile("yield");
         if (write)
             reg_write(offset, value, from_ppc);
         else
             result = reg_read((offset & 0xff) >> 3);
-        __atomic_clear(&board_lock, __ATOMIC_RELEASE);
+        bb_drop(&board_lock,0);
         /* Test bench: the trace to compare with the reference model */
         if (bppc_trace)
             kprintf("[BPPC] %s %s %08x %02x\n", from_ppc ? "PPC" : "68k", write ? "BPUT" : "BGET", addr, write ? value : result);
@@ -733,6 +819,9 @@ static uint32_t chip_read(uint32_t addr)
 }
 #endif
 
+#if PPC_CHIP_LOG
+#include "tlsf.h"
+#endif
 uint32_t BPPCBus(uint32_t addr, int size, int write, uint32_t value)
 {
 #if PPC_PERF
@@ -823,11 +912,11 @@ uint32_t BPPCBus(uint32_t addr, int size, int write, uint32_t value)
             if (on && !inten_chip) inten_chip = 1;              /* enable the chipset once, with this write */
             else value &= ~0x4000u;                             /* the chipset keeps what it has */
             if (on != inten) {
-                while (__atomic_test_and_set(&board_lock, __ATOMIC_ACQUIRE))
+                while (bb_take(&board_lock,0))
                     asm volatile("yield");
                 inten = on;
                 rethink();
-                __atomic_clear(&board_lock, __ATOMIC_RELEASE);
+                bb_drop(&board_lock,0);
             }
             if (!(value & 0x7fff))
                 return 0;                                       /* nothing left for the chipset */
@@ -880,6 +969,26 @@ uint32_t BPPCBus(uint32_t addr, int size, int write, uint32_t value)
         if (count++ < 16)
             kprintf("[BPPC] WARNING: PPC %s address %08x, no memory there (#%d)\n", write ? "writes to" : "reads", addr, count);
     }
+#if PPC_CHIP_LOG
+    /* Diagnostics: the writes of the PPC to chip memory, the newest 512 thousand of them, for a dump of the memory of
+       the Pi. Found by its first words "CHIPLOG!"; a record: time, address | size << 28, value, and what the memory
+       holds once the bridge has confirmed the write (bench M5 only: chip memory is the Pi's memory at 0 there). */
+    if (write && addr < 0x00200000) {
+        static uint32_t *log;
+        if (!log && (log = tlsf_malloc(tlsf, 16 + (16 << 19)))) { log[0] = 0x43484950; log[1] = 0x4c4f4721; log[2] = 0; }
+        if (log) {
+            uint32_t *r = log + 4 + 4 * (__atomic_fetch_add(&log[2], 1, __ATOMIC_RELAXED) & 0x7ffff);
+            const volatile uint8_t *m = (const volatile uint8_t *)(0xffffff9000000000ULL + addr);
+            uint64_t t;
+            uint32_t back = 0;
+            asm volatile("mrs %0, CNTPCT_EL0" : "=r"(t));
+            bus(addr, size, 1, value);
+            for (int i = 0; i < size; i++) back = back << 8 | m[i];
+            r[0] = t; r[1] = addr | (uint32_t)size << 28; r[2] = value; r[3] = back;
+            return 0;
+        }
+    }
+#endif
 #if PI5_MMU_PROFILE
     if (addr < 0x00200000) {
         extern void pi5_mmu_chip(uint32_t addr, int size, int write, uint32_t value);
@@ -918,7 +1027,7 @@ static void irq_dump(void)
         causes = port_irqs(); ext = get(BR_EXT_IRQ); seq = get(BR_EVENT_SEQ);
         ipl = amiga_ipl; enabled = inten;
         master = io[REG_INT]; mask = io[REG_IPL_EMU]; levels = io[REG_INT_LVL];
-        __atomic_clear(&board_lock, __ATOMIC_RELEASE);
+        bb_drop(&board_lock,0);
     }
     SDIRQSnapshot(sd);
     kprintf("[IRQ] board_valid=%d port_irq_causes=%x sd_irq=%x slot=%d gate=%x sd_lock=%d BR_EXT_IRQ=%d amiga_ipl=%d inten=%d regs=%02x/%02x/%02x event=%u\n",
@@ -932,13 +1041,13 @@ void BPPCDump(void)
 #if PPC_PERF
     irq_dump();
 #endif
-    while (__atomic_test_and_set(&board_lock, __ATOMIC_ACQUIRE)) {
-        if (ppcHostFaults()) { return; }
+    while (bb_take(&board_lock,0)) {
+        if (ppcHostFaults()) { bb_cancel(); return; }
         asm volatile("yield");
     }
     put(BR_DUMP_SEQ, get(BR_DUMP_SEQ) + 1);
     event();
-    __atomic_clear(&board_lock, __ATOMIC_RELEASE);
+    bb_drop(&board_lock,0);
 }
 
 /* Remote control: a byte of the memory of the Amiga; the memory of the board directly, the rest over the bus */
@@ -951,14 +1060,14 @@ uint8_t BPPCPeek(uint32_t a)
 /* The network port (boards/wifi_port.c) raises or drops its interrupt request */
 void BPPCNetIRQ(int on)
 {
-    while (__atomic_test_and_set(&board_lock, __ATOMIC_ACQUIRE)) {
-        if (ppcHostFaults()) { return; }
+    while (bb_take(&board_lock,0)) {
+        if (ppcHostFaults()) { bb_cancel(); return; }
         asm volatile("yield");
     }
     if (on) __atomic_fetch_or(&port_irq_causes, PORT_IRQ_NET, __ATOMIC_RELEASE);
     else __atomic_fetch_and(&port_irq_causes, ~PORT_IRQ_NET, __ATOMIC_RELEASE);
     rethink();
-    __atomic_clear(&board_lock, __ATOMIC_RELEASE);
+    bb_drop(&board_lock,0);
 }
 
 /* SD callers release every SD lock first. Read the current cause here, never a saved level. */
@@ -999,11 +1108,11 @@ void BPPCMemBench(void)
 
 void BPPCSDIRQ(void)
 {
-    while (__atomic_test_and_set(&board_lock, __ATOMIC_ACQUIRE)) asm volatile("yield");
+    while (bb_take(&board_lock,0)) asm volatile("yield");
     if (SDIRQLevel()) __atomic_fetch_or(&port_irq_causes, PORT_IRQ_SD, __ATOMIC_RELEASE);
     else __atomic_fetch_and(&port_irq_causes, ~PORT_IRQ_SD, __ATOMIC_RELEASE);
     rethink();
-    __atomic_clear(&board_lock, __ATOMIC_RELEASE);
+    bb_drop(&board_lock,0);
 }
 
 void BPPCSDClearLocked(void)
@@ -1020,12 +1129,12 @@ static void sd_reset_service(void)
        BPPCSDIRQ/BPPCNetIRQ (A1200: a retire write of the card port took 0.8 ms on average, up to 16 ms). */
     if (!__atomic_load_n(&sd_reset_pending, __ATOMIC_ACQUIRE)) return;
     SDQuiesce();
-    while (__atomic_test_and_set(&board_lock, __ATOMIC_ACQUIRE)) asm volatile("yield");
+    while (bb_take(&board_lock,0)) asm volatile("yield");
     if (__atomic_load_n(&sd_reset_pending, __ATOMIC_ACQUIRE) && SDCanResume()) {
         __atomic_store_n(&sd_reset_pending, 0, __ATOMIC_RELEASE);
         if (io[REG_RESET] & RESET_PPC) ppc_run(1, 1);
     }
-    __atomic_clear(&board_lock, __ATOMIC_RELEASE);
+    bb_drop(&board_lock,0);
 }
 
 /* Interrupt level of the Amiga changed (housekeeper) */
@@ -1039,19 +1148,44 @@ void BPPCSetIPL(int level)
     }
     if (level == amiga_ipl)
         return;
-    while (__atomic_test_and_set(&board_lock, __ATOMIC_ACQUIRE)) {
-        if (ppcHostFaults()) { return; }
+    while (bb_take(&board_lock,0)) {
+        if (ppcHostFaults()) { bb_cancel(); return; }
         asm volatile("yield");
     }
     amiga_ipl = level;
     rethink();
-    __atomic_clear(&board_lock, __ATOMIC_RELEASE);
+    bb_drop(&board_lock,0);
 }
 
 /*
     On the 68k core, with the 68k stopped at an instruction boundary: wait while it is held in reset, reset the Amiga
     if asked to, bring the Kickstart area in line with MapROM. Returns 1 if the 68k has to restart from its vector.
 */
+/* What the 68k core does for the PPC guest while the 68k is held: not 0 if there was something to do */
+static int hold_work(void)
+{
+    sd_reset_service();
+#ifndef BCM2712
+    return RTGFrame() | WiFiService();
+#elif PI5_RTG && PI5_WIFI
+    return (port_off[0] ? 0 : RTGFrame()) | WiFiService();
+#elif PI5_RTG
+    return !port_off[0] && RTGFrame();
+#else
+    return 0;
+#endif
+}
+
+#if USER_HOST
+#include "user_host.h"
+/* Between the system calls of the user host's program: the same work; not 0 when the hold is over */
+static int hold_tick(void)
+{
+    hold_work();
+    return !bppc_m68k_halt || bppc_amiga_reset;
+}
+#endif
+
 int BPPCHold68k(void)
 {
     extern void ps_send_reset(void);
@@ -1060,14 +1194,10 @@ int BPPCHold68k(void)
     sd_reset_service();
     /* While the 68k is held its core copies the screen of the PPC guest to the HDMI output and serves its network */
     while (bppc_m68k_halt && !bppc_amiga_reset) {
-        sd_reset_service();
-#ifndef BCM2712
-        if (!(RTGFrame() | WiFiService()))
-#elif PI5_RTG && PI5_WIFI
-        if (!((port_off[0] ? 0 : RTGFrame()) | WiFiService()))
-#elif PI5_RTG
-        if (port_off[0] || !RTGFrame())
+#if USER_HOST
+        user_host_held(hold_tick);      /* the archive's program runs here when it is asked for */
 #endif
+        if (!hold_work())
             asm volatile("wfe");
     }
     sd_reset_service();
@@ -1082,14 +1212,14 @@ int BPPCHold68k(void)
 
     if (bppc_amiga_reset) {
         bppc_amiga_reset = 0;
-        while (__atomic_test_and_set(&board_lock, __ATOMIC_ACQUIRE))
+        while (bb_take(&board_lock,0))
             asm volatile("yield");
         reset(0);
         /* The PPC system took the interrupts of the Amiga for itself; the 68k which starts the machine again needs
            them back, or the Kickstart waits for ever in its dispatcher (warm restart of AmigaOS 4, A1200). */
         io[REG_INT] |= INT_MASTER;
         rethink();
-        __atomic_clear(&board_lock, __ATOMIC_RELEASE);
+        bb_drop(&board_lock,0);
         ps_send_reset();
         restart = 1;
     }
@@ -1114,10 +1244,10 @@ void BPPCResetInstruction(void)
 {
     SDQuiesce();                              /* core 0, no board_lock; idempotent after do_reset() */
     kprintf("[BPPC] RESET instruction\n");
-    while (__atomic_test_and_set(&board_lock, __ATOMIC_ACQUIRE))
+    while (bb_take(&board_lock,0))
         asm volatile("yield");
     reset(0);
-    __atomic_clear(&board_lock, __ATOMIC_RELEASE);
+    bb_drop(&board_lock,0);
     bppc_m68k_reset = 1;
     if (__m68k_state)
         __m68k_state->INTF.RESET = 1;
@@ -1273,6 +1403,10 @@ void BPPCInit(const uint8_t *rom, const uint8_t *flash, int trace, int sd_selfte
     */
     for (uint32_t at = RAM_BASE; at < RAM_BASE + RAM_SIZE; at += 8)
         *(uint64_t *)BOARD_RAM(at) = 0;
+#if BPPC_EXTRA_RAM
+    for (uint32_t at = 0; at < BPPC_EXTRA_RAM; at += 8)
+        *(uint64_t *)KERNEL(BPPC_EXTRA_PA + at) = 0;
+#endif
     /*
         The request buffer of the firmware mailbox was at 0x1000 of the Pi, which is 0x40001000 of the board memory
         now: a clock query at a card start or a change of the screen mode wrote into memory of the guest. It moves

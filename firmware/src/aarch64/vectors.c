@@ -2456,10 +2456,17 @@ __asm__(
 );
 
 static void SYSHandlerBody2(uint32_t vector, uint64_t *ctx);
+#if USER_HOST
+#include "user_host.h"
+#endif
 
 /* simd: the vector registers of translated PPC code as saved by SYSHandler, NULL on the 68k side */
 void SYSHandlerBody(uint32_t vector, uint64_t *ctx, uint64_t *simd)
 {
+#if USER_HOST
+    if (vector == 0x400 && user_host_exception(ctx))
+        return;
+#endif
     const int cpu = this_cpu();
     uint64_t * const outer = simd_frame[cpu];       /* an abort of the handler itself nests */
 

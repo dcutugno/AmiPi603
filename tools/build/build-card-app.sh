@@ -10,8 +10,8 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 W=$ROOT/build/card-app
 PYI=pyinstaller==6.22.3
 mkdir -p "$W/data" "$W/out"
-cp -R "$REL/AmiPi603-$VER-pal/." "$W/data/pal/"
-cp -R "$REL/AmiPi603-$VER-ntsc/." "$W/data/ntsc/"
+rsync -a --delete "$REL/AmiPi603-$VER-pal/" "$W/data/pal/"     # nothing stays from an earlier version
+rsync -a --delete "$REL/AmiPi603-$VER-ntsc/" "$W/data/ntsc/"
 python3 "$ROOT/tools/mkcard/firmware_fetch.py" --cache-dir "$W/data/firmware"     # verified against the pins
 # Window artwork from the logo (rsvg-convert: Homebrew librsvg), the version shown in the window, the macOS icon
 A=$ROOT/tools/mkcard/assets

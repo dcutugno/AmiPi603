@@ -9,10 +9,14 @@
 #define restrict __restrict__
 
 #include "config.h"
+#if PPC_ENGINE_OWN
+#include "ppc/machine.h"
+#else
 #include "PPC.h"
 #include "ppc_fast_indirect.h"
-#include "ppc_diagnostics.h"
 #include "A64.h"
+#endif
+#include "ppc_diagnostics.h"
 #include "support.h"
 #include "mmu.h"
 #include "ppc_bridge.h"
@@ -64,7 +68,9 @@ uintptr_t fastBridgeSeenEvent() { return (uintptr_t)&seen_event; }
 #endif
 static struct PPCState *seen_ctx;            /* for diagnostics outside the main loop */
 
+#if !PPC_ENGINE_OWN
 void PPCBridgeTrace();
+#endif
 void PPCMMUOwnPages();
 
 /*
@@ -177,8 +183,10 @@ static void watchDump()
 }
 
 /* Stop the PPC for good with its registers on the console; the bench then dumps the memory as it is */
+#if !PPC_ENGINE_OWN
 extern struct PPCModeRecord { uint32_t pc, msr, old, srr0, srr1; } ppc_mode_ring[8];
 extern uint32_t ppc_mode_count;
+#endif
 
 void PPCBridgeHalt(struct PPCState *ctx)
 {
@@ -186,10 +194,12 @@ void PPCBridgeHalt(struct PPCState *ctx)
     __atomic_store_n(&ppc_heartbeat.paused, 1, __ATOMIC_RELEASE);
 #endif
     watchDump();
+#if !PPC_ENGINE_OWN
     for (uint32_t k = ppc_mode_count > 8 ? ppc_mode_count - 8 : 0; k < ppc_mode_count; k++) {
         auto &m = ppc_mode_ring[k & 7];
         kprintf("[PPC] to user mode #%d: PC=%08x MSR=%08x (was %08x) SRR0=%08x SRR1=%08x\n", k, m.pc, m.msr, m.old, m.srr0, m.srr1);
     }
+#endif
     kprintf("[PPC] Halt: LR=%08x CTR=%08x SRR0=%08x SRR1=%08x DAR=%08x DSISR=%08x CR=%08x XER=%08x\n[PPC]   SR:", ctx->LR, ctx->CTR, ctx->SRR0,
         ctx->SRR1, ctx->DAR, ctx->DSISR, ctx->CR, ctx->XER);
     for (int i=0; i < 16; i++)
@@ -256,7 +266,9 @@ bool PPCBridgeBreakAt(uint32_t srr0)
 
 static void dump(struct PPCState *ctx, const char *what)
 {
+#if !PPC_ENGINE_OWN
     PPCBridgeTrace();
+#endif
     kprintf("[PPC] %s: PC=%08x LR=%08x MSR=%08x SRR0=%08x SRR1=%08x DAR=%08x DSISR=%08x DMISS=%08x IMISS=%08x CTR=%08x r1=%08x r3=%08x r4=%08x INT=%08x%08x insn=%08x%08x\n",
         what, ctx->PC, ctx->LR, ctx->MSR, ctx->SRR0, ctx->SRR1, ctx->DAR, ctx->DSISR, ctx->DMISS, ctx->IMISS, ctx->CTR, ctx->GPR[1], ctx->GPR[3], ctx->GPR[4],
         (uint32_t)(ctx->INT64 >> 32), (uint32_t)ctx->INT64, (uint32_t)(ctx->INSN_COUNT >> 32), (uint32_t)ctx->INSN_COUNT);
@@ -534,9 +546,17 @@ extern "C" uint32_t PPCBridgePeek(uint32_t ea)
 namespace Emu68 { namespace PPC { extern uint64_t ppc_time[4]; extern uint32_t ppc_time_n[4]; } }
 #endif
 
+#if USER_HOST
+/* Diagnostics: the address the PPC core is at in an access that came here, bit 0 set; 0 outside */
+extern "C" { volatile uint32_t ppc_io_mark; }
+#endif
+
 extern "C" int PPCBridgeIO(uint64_t *value, uint64_t *value2, int size, uint64_t far, int write)
 {
     const uint32_t addr = far;      /* physical: the generic handler adds what the translation moved the address by */
+#if USER_HOST
+    struct Mark { Mark(uint32_t a) { ppc_io_mark = a | 1; } ~Mark() { ppc_io_mark = 0; } } mark(addr);
+#endif
 #if PPC_PERF
     struct IOTimer { uint64_t t0; IOTimer() { __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(t0)); } ~IOTimer() { uint64_t t1; __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(t1)); Emu68::PPC::ppc_time[3] += t1 - t0; Emu68::PPC::ppc_time_n[3]++; if (bppc_bus_last) { bppc_bus_last[2] += t1 - t0; bppc_bus_last = nullptr; } } } io_timer;
 #endif

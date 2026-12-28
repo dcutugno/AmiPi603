@@ -45,4 +45,4 @@ Emu68 already reads `/chosen/linux,initrd-start` and `linux,initrd-end`. The rel
 - OS4 drivers built from this source tree: machine code identical to the builds used on the reference A1200.
 - A complete card image built from an OS4 Classic disc tree (Kickstart layout, boot configuration, drivers and file names checked on the image).
 
-Not yet verified: joining a Wi-Fi network with the release firmware, and running the builder on Windows.
+Wi-Fi joined a network with the release firmware on a Raspberry Pi 5 (0.3.1). Not yet verified: the same on a Pi 4, and running the builder on Windows.

@@ -1,5 +1,9 @@
 /* This Source Code Form is subject to the Mozilla Public License, v. 2.0.
  * If a copy was not distributed with this file, see http://mozilla.org/MPL/2.0/. */
+
+#if PI5_RAMPERF
+#include "ramperf.h"
+#endif
 #pragma once
 /* Test images only. No listener. PMW1 learns the workstation from an
  * Amigent reply. PMU1 sends selected firmware diagnostics to a fixed
@@ -9,7 +13,16 @@ static uint8_t watch_busy;
 static uint32_t watch_sequence, watch_polls;
 #if PI5_CONSOLE_MAC
 #include "ppc_console.h"
+#if PI5_RAMDIAG
+extern uint32_t ramdiag_sample[20];
+#if PI5_RAMPERF
+#define WATCH_BYTES (14 + 20 + 8 + 16 * 4 + CON_BYTES + 80 + 4 * RD_WORDS)
+#else
+#define WATCH_BYTES (14 + 20 + 8 + 16 * 4 + CON_BYTES + 80)
+#endif
+#else
 #define WATCH_BYTES (14 + 20 + 8 + 16 * 4 + CON_BYTES)
+#endif
 _Static_assert(WATCH_BYTES<=MAX_FRAME, "console frame bounds");
 _Static_assert((PI5_CONSOLE_MAC>>48)==0 && !(PI5_CONSOLE_MAC & (1ULL<<40)), "unicast peer");
 #ifdef PI5_WATCH_PORT
@@ -69,6 +82,15 @@ void pi5_watch_send(const uint32_t fields[11])
 #endif
         (src>>8)==(WATCH_IP>>8) && (src&255) && (src&255)!=255 && src!=WATCH_IP &&
         (load(p->tx[tx].ctl)&TX_FREE)) {
+        unsigned bytes=WATCH_BYTES;
+#if PI5_BLACKBOX
+        _Static_assert(42+4*BB_WORDS<=MAX_FRAME,"black box bounds");
+        for(unsigned second=0;second<2;second++) {
+            if(second) {
+                if(!(load(p->tx[tx].ctl)&TX_FREE)) break;
+                bytes=42+4*BB_WORDS;
+            }
+#endif
         fence();
         uint8_t *f=p->output[tx];
         for (unsigned j=0; j<6; ++j) {
@@ -81,7 +103,7 @@ void pi5_watch_send(const uint32_t fields[11])
         }
         f[12]=8; f[13]=0;
         uint8_t *ip=f+14;
-        watchWord(ip,0x45000000u|(WATCH_BYTES-14));
+        watchWord(ip,0x45000000u|(bytes-14));
         watchWord(ip+4,0x4000);
         watchWord(ip+8,0x01110000); /* TTL=1, UDP */
         watchWord(ip+12,src);
@@ -92,8 +114,15 @@ void pi5_watch_send(const uint32_t fields[11])
         sum=~((sum&65535)+(sum>>16));
         ip[10]=sum>>8; ip[11]=sum;
         watchWord(ip+20,(WATCH_PORT<<16)|WATCH_PORT);
-        watchWord(ip+24,(WATCH_BYTES-34)<<16); /* IPv4 UDP checksum omitted */
+        watchWord(ip+24,(bytes-34)<<16); /* IPv4 UDP checksum omitted */
         uint8_t *body=ip+28;
+#if PI5_BLACKBOX
+        if(second) {
+            static uint32_t snap[BB_WORDS]; /* guarded by watch_busy */
+            bb_snapshot(snap,watch_sequence,bcm2712_cntfrq());
+            for(unsigned i=0;i<BB_WORDS;i++) watchWord(body+4*i,snap[i]);
+        } else {
+#endif
         watchWord(body,WATCH_MAGIC);
         watchWord(body+4,++watch_sequence);
         for (unsigned i=0;i<11;++i) watchWord(body+8+4*i,fields[i]);
@@ -102,12 +131,46 @@ void pi5_watch_send(const uint32_t fields[11])
         watchWord(body+60,sample(watch_polls));
 #if PI5_CONSOLE_MAC
         for (unsigned i=0;i<CON_BYTES;++i) body[64+i]=pi5_console_tail[i];
+#if PI5_RAMDIAG
+        uint8_t *diag=body+64+CON_BYTES;
+        watchWord(diag,0x52445331u); /* RDS1 trailer */
+#if PI5_RAMPERF
+        for (unsigned j=0;j<RD_WORDS;j++) watchWord(diag+80+4*j,rd_get(j));
+        /* Re-read around the split in case the low word rolled over. */
+        const uint64_t ticks=__atomic_load_n(&rd_perf.ticks,__ATOMIC_RELAXED);
+        watchWord(diag+80+4*RD_JIT_LO,(uint32_t)ticks);
+        watchWord(diag+80+4*RD_JIT_HI,(uint32_t)(ticks>>32));
+#if PI5_RAMCOST
+        for (unsigned j=0;j<3;j++) {
+            const uint64_t duration=__atomic_load_n(rd_perf.elapsed+j,__ATOMIC_RELAXED);
+            watchWord(diag+80+4*(RD_INV_LO+2*j),(uint32_t)duration);
+            watchWord(diag+80+4*(RD_INV_HI+2*j),(uint32_t)(duration>>32));
+        }
+#endif
+#endif
+
+        uint32_t ack=__atomic_load_n(ramdiag_sample+1,__ATOMIC_ACQUIRE);
+        uint32_t request=__atomic_load_n(ramdiag_sample,__ATOMIC_RELAXED);
+        watchWord(diag+4,ack);
+        for (unsigned i=2;i<20;i++)
+            watchWord(diag+4*i,ack==request ? ramdiag_sample[i] : 0);
+        if (ack==request)
+            __atomic_store_n(ramdiag_sample,request+1,__ATOMIC_RELEASE);
+        else
+            watchWord(diag+4,0); /* no new sample, keep sending the independent heartbeat */
+#endif
+#endif
+#if PI5_BLACKBOX
+        }
 #endif
         fence();
-        store(p->tx[tx].ctl,WATCH_BYTES|TX_LAST|(tx==NTX-1?TX_WRAP:0));
+        store(p->tx[tx].ctl,bytes|TX_LAST|(tx==NTX-1?TX_WRAP:0));
         fence();
         put(NCR,RUN|KICK);
         tx=(tx+1)%NTX;
+#if PI5_BLACKBOX
+        }
+#endif
     }
     __atomic_clear(&watch_busy,__ATOMIC_RELEASE);
 }

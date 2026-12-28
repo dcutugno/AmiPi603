@@ -1,0 +1,174 @@
+# MPL-2.0: https://mozilla.org/MPL/2.0/
+#
+# The OpenGL calls that travel from the PPC library to the server on the ARM, one per line, as OpenGL names them
+# without "gl". gen.py makes the encoder (PPC) and the decoder (ARM) from this file; the order gives the numbers,
+# and both sides are built from the same file (its checksum is the protocol version).
+#
+# Argument kinds: int (every integer, enum and boolean), float, double, and one array at the end, kind name[count]:
+# copied into the stream, count is an expression of the arguments.
+# A result of int makes the caller wait for the answer.
+#   @server  the server's side is written by hand (op_Name in server.c)
+#   @sync    the caller waits until the server has done it
+#   @own     not an OpenGL call
+
+# whole: the picture is to fill the screen (Show with how 1): the server draws it at width by height and shows it
+# as large as the screen takes with its shape kept.
+int Init(int width, int height, int whole) @own
+void Exit() @own
+
+void AlphaFunc(int func, float ref)
+# mode 0x10003 is MiniGL's flat fan: a triangle fan whose vertices are places on the picture (pixels, from the
+# upper left corner). The server draws it under matrices that make it so, kept until a call of another kind comes.
+void Begin(int mode) @own
+void End()
+void BindTexture(int target, int texture)
+void BlendFunc(int sfactor, int dfactor)
+void Clear(int mask)
+void ClearColor(float red, float green, float blue, float alpha)
+void ClearDepth(double depth)
+void ClearStencil(int s)
+void Color4f(float red, float green, float blue, float alpha)
+void ColorMask(int red, int green, int blue, int alpha)
+void ColorMaterial(int face, int mode)
+void CullFace(int mode)
+void DepthFunc(int func)
+void DepthMask(int flag)
+void DepthRange(double n, double f)
+void DrawBuffer(int mode) @server
+void ReadBuffer(int mode) @server
+void Enable(int cap)
+void Disable(int cap)
+int IsEnabled(int cap)
+int GetError()
+void Finish() @sync
+void Flush()
+void Fogf(int pname, float param)
+void Fogfv(int pname, float params[gw_n_fog(pname)])
+void FrontFace(int mode)
+void Frustum(double left, double right, double bottom, double top, double zNear, double zFar)
+void Ortho(double left, double right, double bottom, double top, double zNear, double zFar)
+void Hint(int target, int mode)
+void LoadIdentity()
+void LoadMatrixf(float m[16])
+void LoadMatrixd(double m[16])
+void MultMatrixf(float m[16])
+void MultMatrixd(double m[16])
+void MatrixMode(int mode)
+void PushMatrix()
+void PopMatrix()
+void Rotatef(float angle, float x, float y, float z)
+void Scalef(float x, float y, float z)
+void Translatef(float x, float y, float z)
+void Normal3f(float nx, float ny, float nz)
+void TexCoord2f(float s, float t)
+void TexCoord4f(float s, float t, float r, float q)
+void MultiTexCoord2f(int target, float s, float t)
+void MultiTexCoord4f(int target, float s, float t, float r, float q)
+void Vertex4f(float x, float y, float z, float w)
+void Vertex3f(float x, float y, float z)
+void Vertex2f(float x, float y)
+void Rectf(float x1, float y1, float x2, float y2)
+void PolygonMode(int face, int mode)
+void PolygonOffset(float factor, float units)
+void Scissor(int x, int y, int width, int height)
+void Viewport(int x, int y, int width, int height)
+void ShadeModel(int mode)
+void LineWidth(float width)
+void PointSize(float size)
+void LineStipple(int factor, int pattern)
+void LogicOp(int opcode)
+void StencilFunc(int func, int ref, int mask)
+void StencilOp(int fail, int zfail, int zpass)
+void StencilMask(int mask)
+void ClipPlane(int plane, double equation[4])
+void PushAttrib(int mask)
+void PopAttrib()
+void ActiveTexture(int texture)
+void TexEnvi(int target, int pname, int param)
+void TexEnvfv(int target, int pname, float params[gw_n_texenv(pname)])
+void TexGeni(int coord, int pname, int param)
+void TexGenfv(int coord, int pname, float params[gw_n_texgen(pname)])
+void TexParameteri(int target, int pname, int param)
+void Materialf(int face, int pname, float param)
+void Materialfv(int face, int pname, float params[gw_n_material(pname)])
+void Lightf(int light, int pname, float param)
+void Lightfv(int light, int pname, float params[gw_n_light(pname)])
+void LightModelf(int pname, float param)
+void LightModelfv(int pname, float params[gw_n_lightmodel(pname)])
+void CopyTexImage2D(int target, int level, int internalformat, int x, int y, int width, int height, int border)
+void CopyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y, int width, int height)
+void PixelTransferf(int pname, float param)
+void PixelZoom(float xfactor, float yfactor)
+void CopyPixels(int x, int y, int width, int height, int type)
+
+void Materialiv(int face, int pname, int params[gw_n_material(pname)])
+void Lightiv(int light, int pname, int params[gw_n_light(pname)])
+void LightModeliv(int pname, int params[gw_n_lightmodel(pname)])
+void RasterPos4f(float x, float y, float z, float w)
+void InitNames()
+void LoadName(int name)
+void PushName(int name)
+void PopName()
+void EvalCoord1f(float u)
+void EvalCoord2f(float u, float v)
+void MapGrid1f(int un, float u1, float u2)
+void MapGrid2f(int un, float u1, float u2, int vn, float v1, float v2)
+void EvalMesh1(int mode, int i1, int i2)
+void EvalMesh2(int mode, int i1, int i2, int j1, int j2)
+void EvalPoint1(int i)
+void EvalPoint2(int i, int j)
+void CopyTexImage1D(int target, int level, int internalformat, int x, int y, int width, int border)
+void CopyTexSubImage1D(int target, int level, int xoffset, int x, int y, int width)
+# the pattern's 128 bytes as the program has them
+void PolygonStipple(int mask[32]) @server
+# names of display lists as whole numbers, whatever the program had them as
+void Lists(int n, int lists[n]) @own
+# control points of an evaluator without gaps, gw_n_map(target) numbers each: order of them for a curve, uorder rows
+# of vorder for a surface
+void Curve(int target, float u1, float u2, int order, float points[gw_n_map(target) * order]) @own
+void Surface(int target, float u1, float u2, int uorder, float v1, float v2, int vorder, float points[gw_n_map(target) * uorder * vorder]) @own
+# selection: the buffer is the server's. Mode gives what glRenderMode gives and, in the second reply word, how many
+# words of that buffer the mode left behind; they are in the answer area.
+void Select(int size) @own
+int Mode(int mode) @own
+# values OpenGL gives through a pointer (which: GW_Q_... of client.h): the first reply word says how many, they are
+# in the answer area as words (doubles as two)
+void Query(int which, int a, int b, int c) @own @sync
+# rows of a texture's image as glGetTexImage gives them, into the answer area; the reply: its width and height
+void TexRead(int target, int level, int format, int type, int row, int rows) @own @sync
+
+void NewList(int list, int mode)
+void EndList()
+void CallList(int list)
+void DeleteLists(int list, int range)
+void ListBase(int base)
+int GenLists(int range)
+int IsList(int list)
+int IsTexture(int texture)
+
+# What carries data. The library keeps the program's array pointers and pixel store settings itself and copies the
+# data into the records (client.h); nothing in a record is an address.
+#   @raw   the record is laid out by hand on both sides (client.h, server.c)
+void SwapBytes(int pname, int param) @own
+int GenTexture() @own
+void DeleteTextures(int n, int textures[n]) @server
+void TexImage() @own @raw
+void TexSubImage() @own @raw
+void Read(int x, int y, int width, int height, int format, int type) @own @sync
+# rows of the finished picture from row top (0 is the uppermost), uppermost first, into the answer area, as a window
+# on the Amiga takes them without converting: kind 0 four bytes a pixel (red, green, blue, alpha), kind 1 two bytes
+# a pixel, 5-6-5 with the low byte first (the Pi's 16-bit screens)
+void Present(int top, int rows, int kind) @own @sync
+# the finished picture goes to the screen, its upper left corner at x, y of the Amiga's screen, and the Amiga does not
+# touch it. The caller does not wait: the server counts these calls in the ring (shown) and says there whether the
+# last one got the picture to the screen (direct); where it did not, the caller uses Present.
+# how: 0 at x, y as it is; 1 in the middle of the whole screen (made larger if Init was told so); 2 nothing is
+# shown and the Amiga has its screen back.
+void Show(int x, int y, int how) @own
+void Get(int pname, int kind) @own @sync
+void Arrays() @own @raw
+void Draw() @own @raw
+# glDrawPixels in strips: width, rows, format, type, first row, rows of the whole image; then the rows
+void Pixels() @own @raw
+# glBitmap: width, height, four numbers, then the rows of bits, each of (width + 7) / 8 bytes
+void Bits() @own @raw

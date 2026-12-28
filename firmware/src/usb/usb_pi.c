@@ -43,7 +43,7 @@ void kprintf(const char *format, ...);
 /* Dedicated low-RAM gap, outside the board's RAM, relocated 2 MiB hole,
  * and FBReq page. Neither TLSF (relocated kernel) nor guest RAM owns this gap.
  * Validate against live DT RAM, reservations, and every CPU mapping before use. */
-#define USB_ARENA_PA ((uint64_t)BPPC_RAM_SIZE+0x01200000u)
+#define USB_ARENA_PA ((uint64_t)BPPC_USB_ARENA_PA)
 #define USB_ARENA_BYTES 0x200000u
 _Static_assert(sizeof(struct UsbHost)<=USB_ARENA_BYTES,"USB DMA arena overflow");
 static struct UsbDiag diag;

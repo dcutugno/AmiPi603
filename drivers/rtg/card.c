@@ -278,7 +278,7 @@ static void colors(struct BoardInfo *b, UWORD first, UWORD count)
 }
 /*
  * The card has no vertical blank interrupt and the firmware copies the picture to HDMI on its own schedule, so
- * waiting for "the" vertical sync is waiting for the next vertical blank of the Amiga (WaitTOF, about 60 a second):
+ * waiting for "the" vertical sync is waiting for the next vertical blank of the Amiga (WaitTOF, 50 Hz PAL or 60 Hz NTSC):
  * programs that pace themselves with WaitBOVP get a frame rate instead of none, and the task sleeps meanwhile.
  */
 static struct GraphicsIFace *vsync_gfx;

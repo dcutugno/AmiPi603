@@ -1150,6 +1150,21 @@ static void guestDepthCache(uintptr_t address, unsigned bytes, int clean)
     else { audioInvalidate(address, bytes); }
 }
 
+#if USER_HOST
+/* For the user host (aarch64/user_host.c): the GPU as after power-on, its registers mapped. The backend below
+   resets it again at its first call after a program of the host and makes its own set-up anew. */
+int raspi_v3d_reset(void)
+{
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(experiment.frequency));
+    if (prepare() || resetBlock())
+        return -1;
+    /* The host polls: no interrupt of the GPU may reach the Pi (seen: the PPC got no turn after the first job) */
+    writeRegister(V3D_MAP_BASE + INT_MSK_SET, UINT32_MAX);
+    writeRegister(V3D_CORE + INT_MSK_SET, UINT32_MAX);
+    return 0;
+}
+#endif
+
 void v3dGuestService(void)
 {
     unsigned expected = 1;
@@ -1158,6 +1173,23 @@ void v3dGuestService(void)
     unsigned perf_previous=audioPerfEnter(AP_V3D);
     unsigned result = RTG3D_GPU_ERROR, direct_mapped = 0;
     v3d_guest_io.bin_ticks = v3d_guest_io.render_ticks = 0;
+#if USER_HOST
+    {   /* One user of the GPU at a time (see user_host.c). While a program of the host has it, a batch is dropped:
+           nothing goes to the GPU. The set-up (op 1) is refused, the caller has no backend then. */
+        extern volatile int user_gpu_taken, user_gpu_other, user_gpu_lost;
+
+        __atomic_store_n(&user_gpu_other, 1, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&user_gpu_taken, __ATOMIC_SEQ_CST)) {
+            if (v3d_guest_io.op != 1) result = RTG3D_OK;
+            goto done;
+        }
+        if (__atomic_exchange_n(&user_gpu_lost, 0, __ATOMIC_SEQ_CST)) {
+            experiment.mmu_ready = false;       /* the calls below program the GPU's memory tables again */
+            if (resetBlock()) goto done;
+            kprintf("[V3D] reset after a program of the user host\n");
+        }
+    }
+#endif
     if (__atomic_load_n(&v3d_guest_io.abandoned, __ATOMIC_ACQUIRE)) { goto done; }
     __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(experiment.frequency));
     v3d_guest_io.frequency = experiment.frequency;
@@ -1255,6 +1287,12 @@ fault:
     }
     experiment.mmu_ready = false;
 done:
+#if USER_HOST
+    {
+        extern volatile int user_gpu_other;
+        __atomic_store_n(&user_gpu_other, 0, __ATOMIC_SEQ_CST);
+    }
+#endif
     audioPerfLeave(perf_previous);
     v3d_guest_io.result = result;
     __atomic_store_n(&v3d_guest_io.request, 3, __ATOMIC_RELEASE);

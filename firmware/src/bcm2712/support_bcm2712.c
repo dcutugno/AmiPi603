@@ -9,6 +9,10 @@
  *   initializes RP1 Cortex-M3 `PROC_PIO0` firmware mailbox, and provides `DW-AXI-DMAC` helpers
  */
 
+
+#if PI5_RAMPERF
+#include "ramperf.h"
+#endif
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -75,6 +79,66 @@ void pi5_rtg_stop(void)
     __atomic_clear(&screen_busy, __ATOMIC_RELEASE);
 }
 
+/* A rectangle of the guest's picture for another painter on this core (the finished pictures of the user host's
+ * GPU): the scanout leaves it alone from now on. Gives where its first pixel is in the HDMI surface and the
+ * surface's pitch, 0 if the guest's picture is not shown one to one in 32 bits. */
+void pi5_rtg_hole_off(void);
+volatile uint8_t *pi5_rtg_hole(unsigned x, unsigned y, unsigned w, unsigned h, uint32_t *pitch)
+{
+    if (!rtg_owned || screen.bytes != 4 || !scanout.width || scanout.cols != scanout.width ||
+        scanout.rows != scanout.height || !w || !h || x > scanout.width || w > scanout.width - x ||
+        y > scanout.height || h > scanout.height - y) return 0;
+    if (scanout.whole) pi5_rtg_hole_off();
+    if (!scanout.width) return 0;
+#if PI5_SCAN_DELTA
+    if (scanout.hole_w && (scanout.hole_x != x || scanout.hole_y != y || scanout.hole_w != w || scanout.hole_h != h))
+        scanout.cached_rows = 0;    /* the place moved: where it was is painted again from the guest's memory */
+#endif
+    scanout.hole_x = x;
+    scanout.hole_y = y;
+    scanout.hole_w = w;
+    scanout.hole_h = h;
+    scanout.hole_offset = scanout.offset;
+    *pitch = screen.pitch;
+    return screen.base + (scanout.top + y) * screen.pitch + (scanout.left + x) * 4;
+}
+
+/* The whole surface for a picture of w by h in its middle, black around it: the guest's picture is not painted
+   until the place is given back or the guest shows another screen. The surface's size: width << 16 | height. */
+unsigned pi5_rtg_size(void)
+{
+    return rtg_owned && screen.bytes == 4 && scanout.width ? screen.width << 16 | screen.height : 0;
+}
+
+volatile uint8_t *pi5_rtg_whole(unsigned w, unsigned h, uint32_t *pitch)
+{
+    if (!pi5_rtg_size() || !w || !h || w > screen.width || h > screen.height) return 0;
+    if (!scanout.whole || scanout.hole_w != w || scanout.hole_h != h) {
+        for (unsigned y = 0; y < screen.height; ++y) {
+            volatile uint32_t *p = (volatile uint32_t *)(screen.base + y * screen.pitch);
+            for (unsigned x = 0; x < screen.width; ++x) p[x] = 0;
+        }
+    }
+    scanout.whole = 1;
+    scanout.hole_x = scanout.hole_y = 0;
+    scanout.hole_w = w;
+    scanout.hole_h = h;
+    scanout.hole_offset = scanout.offset;
+    *pitch = screen.pitch;
+    return screen.base + (screen.height - h) / 2 * screen.pitch + (screen.width - w) / 2 * 4;
+}
+
+void pi5_rtg_hole_off(void)
+{
+    if (!scanout.hole_w) return;
+    scanout.hole_w = 0;
+    if (scanout.whole) scanout.width = 0;   /* fitted and cleared again at the next refresh */
+    scanout.whole = 0;
+#if PI5_SCAN_DELTA
+    scanout.cached_rows = 0;    /* every row is painted again from the guest's memory */
+#endif
+}
+
 #if PI5_RTG_PROFILE || PI5_SCAN_AB
 /* A single writer on core 0. Published samples remain immutable until reboot. */
 static unsigned scan_times[256], scan_count, scan_warm;
@@ -119,6 +183,9 @@ void pi5_rtg_frame(const struct Pi5View *v, uint8_t *const *pages)
     pi5_present(&scanout, &screen, v, pages);
 #if PI5_WATCH_HOST
     __atomic_fetch_add(&watch_frames,1,__ATOMIC_RELAXED);
+#if PI5_BLACKBOX
+    bb_beat();
+#endif
 #endif
 #if PI5_RTG_PROFILE || PI5_SCAN_AB
     if (sample) {
@@ -574,11 +641,33 @@ uint32_t MonitorPort(uint32_t offset, int size, int write, uint32_t value)
     static uint32_t at;                                 /* one reader at a time */
 
     if (size != 4) return 0;
+#if PI5_RTG
+    if (r == 59) return write ? 0 : pi5_rtg_size();     /* the HDMI surface: width << 16 | height (0: not the guest's) */
+    if (r == 60) {      /* a pixel of the HDMI surface as it is shown (for tests): write x << 16 | y, read 0x00RRGGBB */
+        static uint32_t where;
+        const uint32_t x = where >> 16, y = where & 0xffff;
+
+        if (write) { where = value; return 0; }
+        if (!screen.base || screen.bytes != 4 || x >= screen.width || y >= screen.height) return 0xff000000u;
+        return __builtin_bswap32(*(volatile uint32_t *)(screen.base + y * screen.pitch + x * 4)) & 0xffffff;
+    }
+#endif
+#if USER_HOST
+    if (r == 61 || r == 62) {       /* the user-level host: the memory shared with it; asks for a run, tells how it went */
+        extern uint32_t user_host_port(unsigned r, int write, uint32_t value);
+        return user_host_port(r, write, value);
+    }
+#endif
     if (write) {
         if (r == 1) mon_asked = 1;
         if (r == 13) at = value;
         return 0;
     }
+#if PI5_BLACKBOX
+    if (r == 11) return 0x42425831;
+    if (r == 14) return BB_R(rdbb.n);
+    if (r == 15) return bb_waiters();
+#endif
     if (r == 12) return mon_log_total;
     if (r == 13) {
         uint32_t word = 0;
@@ -599,6 +688,10 @@ uint32_t MonitorPort(uint32_t offset, int size, int write, uint32_t value)
 #endif
     }
     if (r == 10) return ppcHostFaults();
+
+#if PI5_RAMPERF
+    if (r >= 34 && r < 34 + RD_WORDS) return rd_get(r - 34);
+#endif
     if (r == 32) return PPC_PAULA_CLOCK_HZ;
     if (r == 33) return AMIPI603_RELEASE;
     if (r >= 16 && r < 32) {
@@ -742,6 +835,24 @@ void bcm2712_v3d_init(void) {
             cur_hz / 1000000u, max_hz / 1000000u, pm, rd32le(sms_ree), rd32le(sms_tee));
     kprintf("[V3D] HUB: UIFCFG=0x%08x ID0=0x%08x ID1=0x%08x ID2=0x%08x ID3=0x%08x MMU_DBG=0x%08x\n",
             uifcfg, hid0, hid1, hid2, hid3, mmudbg);
+}
+
+/* The GPU as it is after bcm2712_v3d_init(), whatever a job left it in: the SMS woken and reset as above (what
+   Linux's v3d_reset_sms() does). No mailbox call: the clock stays.
+   Limit: the reset line in PM_GRAFX is left alone. Pulsed without the bridge's handshake it stopped the machine
+   at the first register read (cm5gl22). */
+void bcm2712_v3d_reset(void) {
+    const uintptr_t sms_ree = 0xf2c0c800ULL, sms_tee = 0xf2c0cc00ULL;
+
+    wr32le(sms_tee, (1u << 29));
+    for (int i = 0; i < 10000 && (rd32le(sms_tee) & 0xFu) != 0u; i++) bcm2712_udelay(10);
+    wr32le(sms_ree, 0x4u);
+    for (int i = 0; i < 10000; i++) {
+        const uint32_t st = rd32le(sms_ree) & 0xFu;
+        if (st != 1u && st != 2u) break;
+        bcm2712_udelay(10);
+    }
+    dsb();
 }
 
 /* =========================================================================

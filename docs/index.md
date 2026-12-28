@@ -2,9 +2,16 @@
 
 # AmiPi603
 
-AmiPi603 runs AmigaOS 4.1 Final Edition on an Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4, Compute Module 4, Raspberry Pi 5 (from 0.3.0) or Compute Module 5 (from 0.4.0). The Pi emulates a PowerPC 603e on a Blizzard PPC board; the Amiga's own chipset, Paula and drives stay in use. Graphics go out through the Pi's HDMI port (an RTG card with 2D acceleration and Warp3D on the Pi's GPU), and the SD card, USB storage and wired network of the Pi are available to AmigaOS (Wi-Fi is supported, but joining a network with the release firmware is not yet verified).
+AmiPi603 runs AmigaOS 4.1 Final Edition on an Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4, Compute Module 4, Raspberry Pi 5 (from 0.3.0) or Compute Module 5 (from 0.4.0). The Pi emulates a PowerPC 603e on a Blizzard PPC board; the Amiga's own chipset, Paula and drives stay in use. Graphics go out through the Pi's HDMI port (an RTG card with 2D acceleration and Warp3D on the Pi's GPU), and the SD card, USB storage and wired network of the Pi are available to AmigaOS (and Wi-Fi: tested on a Raspberry Pi 5, not yet verified on a Pi 4 with the release firmware).
 
-**Latest release: [0.4.0](https://github.com/itk80/AmiPi603/releases/tag/v0.4.0)** — USB keyboard, mouse and hubs, the Compute Module 5 and AmigaOS from its eMMC. [What's new](https://github.com/itk80/AmiPi603/blob/main/CHANGELOG.md) · [Full release notes](RELEASE.md)
+**Latest release: [0.4.1](https://github.com/itk80/AmiPi603/releases/tag/v0.4.1)** — 1584 MiB of memory for AmigaOS, a new 3D driver over Mesa, and a clock that sets itself. [What's new](https://github.com/itk80/AmiPi603/blob/main/CHANGELOG.md) · [Full release notes](RELEASE.md)
+
+## What's new in 0.4.1
+
+- **1584 MiB of memory for AmigaOS,** three times as much as before, without Zorro cards (Pi with 2 GB or more).
+- **A new 3D driver.** Quake II runs at 156 frames per second in 640x480 on a Compute Module 5, against 30 before. Quake III Arena runs too: 124 on a Compute Module 5, 47 on a Compute Module 4.
+- **PiNet** (PiWiFi until now) sets the clock from the network.
+- **Updates from a USB drive,** and a clear question before the firmware is touched.
 
 ## What you need
 
@@ -17,7 +24,7 @@ AmigaOS, the Kickstart and the Raspberry Pi firmware are not included: Card Make
 
 ## Getting started
 
-1. Download **AmiPi603 Card Maker**: [Windows](https://github.com/itk80/AmiPi603/releases/download/v0.4.0/AmiPi603-Card-Maker-0.4.0-windows.exe) or [macOS, Apple silicon](https://github.com/itk80/AmiPi603/releases/download/v0.4.0/AmiPi603-Card-Maker-0.4.0-macos.zip).
+1. Download **AmiPi603 Card Maker**: [Windows](https://github.com/itk80/AmiPi603/releases/download/v0.4.1/AmiPi603-Card-Maker-0.4.1-windows.exe) or [macOS, Apple silicon](https://github.com/itk80/AmiPi603/releases/download/v0.4.1/AmiPi603-Card-Maker-0.4.1-macos.zip).
 2. Put your AmigaOS 4.1 FE Classic ISO, your Kickstart 3.1 A1200 ROM file and any official updates in one folder.
 3. Start Card Maker, choose that folder, PAL or NTSC and the network, choose **An image file** under *Write to* and click **Create card**.
 4. Write the image to the SD card with Raspberry Pi Imager or balenaEtcher. This is recommended over writing the card directly from Card Maker.
@@ -30,7 +37,8 @@ Later releases install themselves from AmigaOS: start **AmiPi603Update** from it
 ## What works
 
 - AmigaOS 4.1 FE with Updates 1–3 on the HDMI screen, up to 1920x1080 in 16 or 32 bits, and 8-bit screens with a palette.
-- Warp3D (MiniGL games such as GLQuake) on the Pi's GPU.
+- MiniGL games such as Quake II and Quake III Arena on the Pi's GPU, through Mesa (from 0.4.1, Pi with 2 GB or more).
+- Warp3D programs on the Pi's GPU, through the Warp3D driver.
 - SDL2 programs in windows, through SoftComposite.
 - Paula sound copied to HDMI, the physical Paula stays active.
 - SD card or eMMC, USB flash drives, keyboards, mice and hubs on the Pi's ports, and the wired network.
@@ -48,13 +56,17 @@ Which games and programs were tested, and how they behave: [Compatibility](COMPA
 
 **Raspberry Pi 5?** From 0.3.0 the same card starts on a Pi 5 with its own kernel. Wired Ethernet and, from 0.3.1, Wi-Fi; USB storage read and write, USB keyboard, mouse and hubs; the Pi 5 needs its active cooler; see the [release notes](RELEASE.md).
 
+**How much memory does AmigaOS get?** 1584 MiB on a Pi with 2, 4 or 8 GB. A Raspberry Pi 4 with 1 GB keeps 512 MiB. A Raspberry Pi 5 with 1 GB is not supported from 0.4.1 on: use 0.4.0.
+
+**Can I update without a network?** Yes. Copy the release zip to a FAT32 USB drive and press *From file...* in AmiPi603Update (1.4 or newer); see [Installation](INSTALL.md).
+
 **Compute Module 5?** Yes, from 0.4.0, on a PiStorm32-lite board made for the Compute Module 4: wired network, the board's USB socket and AmigaOS from the module's eMMC. Write the card image to the eMMC with `rpiboot`; see [Installation](INSTALL.md#compute-module-with-emmc).
 
 **An SDL2 program shows a black window.** Since 0.2.7 SoftComposite draws SDL2 windows; it is started from `S:User-Startup`. If you installed an older release by hand, run `Update-AmiPi603` or AmiPi603Update. To switch SoftComposite off, create the file `S:SoftComposite.off`.
 
 **A program needs an 8-bit screen.** 8-bit modes (CLUT) appear in the screen mode list from 0.2.7 on, with both the firmware and the RTG card of that release.
 
-**Does it run programs for Warp3D Nova or OpenGL ES 2?** No. Warp3D (the classic one, through MiniGL) is supported; Nova and `ogles2.library` are not.
+**Does it run programs for Warp3D Nova or OpenGL ES 2?** No. MiniGL and Warp3D (the classic one) are supported; Nova and `ogles2.library` are not.
 
 **Something goes wrong. What should I send?** Start PiMon and choose *Save report* (or `PiMon REPORT` in a Shell). The file holds the firmware log: read it before you post it. Report problems on the [issue tracker](https://github.com/itk80/AmiPi603/issues).
 

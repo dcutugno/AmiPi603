@@ -3,7 +3,7 @@
 .KET }
 .DEF TO "SYS:Amelinium"
 ; SPDX-License-Identifier: MPL-2.0
-; $VER: Install-Amelinium 1.0 (22.12.2026)
+; $VER: Install-Amelinium 1.1 (25.12.2026)
 ; Downloads the Amelinium web browser (by Pawel "Juen" Nowak, http://juen.in) from Aminet and puts its AmigaOS 4
 ; programs (Amelinium_OS4, the mail client Emalinium_OS4) into a drawer:
 ;   Install-Amelinium            into SYS:Amelinium
@@ -54,7 +54,13 @@ If WARN
   Skip done
 EndIf
 Delete >NIL: {TO}/Amelinium.lha
-Echo "Amelinium is in {TO}: start Amelinium_OS4 there."
+; An icon on the desktop: the program needs one of its own (the default tool icon when the archive has none), and
+; its path goes into the .backdrop file of the volume, which the Workbench reads when it starts.
+If NOT EXISTS {TO}/Amelinium_OS4.info
+  Copy >NIL: ENV:Sys/def_tool.info {TO}/Amelinium_OS4.info
+EndIf
+Python -c "n=chr(10);t='{TO}';i=t.find(':');r=t[i+1:].strip('/');l=':'+(r and r+'/' or '')+'Amelinium_OS4';p=t[:i+1]+'.backdrop';s=i>0 and __import__('os').path.exists(p) and open(p).read() or '';i>0 and l not in s.split(n) and open(p,'w').write(s+(s and not s.endswith(n) and n or '')+l+n)"
+Echo "Amelinium is in {TO}: start Amelinium_OS4 there. Its icon is on the desktop after the next start of the system."
 If NOT EXISTS LIBS:amisslmaster.library
   Echo "AmiSSL is not installed: http:// pages work, https:// ones need AmiSSL 5 or 6 (from Aminet, util/libs)."
 EndIf

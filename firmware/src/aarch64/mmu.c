@@ -8,7 +8,9 @@
 */
 
 #include <stdint.h>
+#include "config.h"
 #include "mmu.h"
+#include "small_board.h"
 #include "support.h"
 #include "tlsf.h"
 #include "A64.h"
@@ -550,6 +552,55 @@ uintptr_t mmu_virt2phys(uintptr_t addr)
 
 struct MemoryBlock *sys_memory;
 
+#if !PISTORM_BRIDGE     /* the test bench has more memory than its device tree says */
+/* The cached view of all memory (0xffffff9000000000 + PA) is built for 16 GiB (BCM2712) or 320 GiB (BCM2711) before the
+   size of the board's memory is known. What lies above that memory is taken out here. A read there goes to memory that
+   does not exist or to device registers, and the CPU makes such reads on its own, ahead of a branch not yet decided
+   (the view's base plus a 32-bit address of the guest lands above 2 GiB). Measured on a 2 GiB CM5: with the whole view,
+   reads of other cores came back as zeros now and then, in code and in data; with the view cut at 2 GiB, none. Boot
+   core, before the other cores start.
+   Limit: whole gigabytes. On a Pi 4 with 4 GB or more the fourth one stays, with the device registers at its end. */
+#ifdef BCM2712
+#define VIEW_GB 16
+#else
+#define VIEW_GB 320
+#endif
+void mmu_view_limit(uint64_t top)
+{
+    const uint64_t first = (top + 0x3fffffffull) >> 30;
+
+    for (uint64_t gb = first; gb < VIEW_GB; gb++)
+        mmu_kernel_L1.mp_entries[64 + gb] = 0;
+    arm_flush_cache((intptr_t)&mmu_kernel_L1, sizeof(mmu_kernel_L1));
+    mmu_tlb_flush_all();
+    kprintf("[BOOT] The view of all memory ends at %d GiB\n", (int)first);
+}
+#endif
+
+#if SMALL_KERNEL
+/* Memory from 2 GiB on is left out of the device tree's list: a Pi with 4 or 8 GB gets the layout of one with 2 GB, the
+   one the board, the extra memory and the GL host were laid out for. Returns the number of blocks that stay. */
+static int mmu_two_gib(uint32_t *range, int address_cells, int size_cells, int count)
+{
+    int stay = 0;
+
+    for (int block = 0; block < count; block++, range += address_cells + size_cells) {
+        uint64_t addr = 0, size = 0;
+
+        for (int i = 0; i < address_cells; i++) addr = (addr << 32) | BE32(range[i]);
+        for (int i = 0; i < size_cells; i++) size = (size << 32) | BE32(range[address_cells + i]);
+        if (addr >= SMALL_BOARD_NEEDS)
+            break;
+        stay++;
+        if (addr + size > SMALL_BOARD_NEEDS) {
+            size = SMALL_BOARD_NEEDS - addr;
+            for (int i = size_cells - 1; i >= 0; i--, size >>= 32) range[address_cells + i] = BE32((uint32_t)size);
+        }
+    }
+    return stay;
+}
+#endif
+
 void mmu_init()
 {
     /*
@@ -559,6 +610,9 @@ void mmu_init()
     */
 
     uintptr_t mmu_ploc = 0;
+#if !defined(BCM2712) && !PISTORM_BRIDGE
+    uint64_t top = 0;
+#endif
 
     of_node_t *e = dt_find_node("/memory");
 
@@ -570,6 +624,10 @@ void mmu_init()
         int address_cells = dt_get_property_value_u32(e, "#address-cells", 1, TRUE);
         int block_size = 4 * (size_cells + address_cells);
         int block_count = p->op_length / block_size;
+#if SMALL_KERNEL
+        block_count = mmu_two_gib(range, address_cells, size_cells, block_count);
+        p->op_length = block_count * block_size;
+#endif
         bool unicam_set = false;
         bool vc4_set = false;
         bool cma_set = false;
@@ -591,12 +649,17 @@ void mmu_init()
             {
                 size = (size << 32) | BE32(range[i + address_cells]);
             }
+#if !defined(BCM2712) && !PISTORM_BRIDGE
+            if (addr + size > top) top = addr + size;       /* as given, before pieces are taken from it below */
+#endif
 
             /* 
                 If this is the last block, borrow 2MB from there for initial MMU page pool, then take 
                 memory from there for m68k and PPC jit, too.
+                BPPC_LOW_HOST (experiment): from the first block instead, so that the block of the board memory
+                keeps its whole size. Device tree and initrd are copies in the heap by now, see boot().
             */
-            if (last_block) {
+            if (BPPC_LOW_HOST ? block == 0 : last_block) {
                 of_node_t *e = dt_find_node("/emu68");
 
                 size -= MMU_POOL_SIZE * sizeof(struct mmu_page);
@@ -707,6 +770,9 @@ void mmu_init()
 
         sys_memory[block_count].mb_Base = 0;
         sys_memory[block_count].mb_Size = 0;
+#if !defined(BCM2712) && !PISTORM_BRIDGE
+        if (top) mmu_view_limit(top);       /* the BCM2712 does it in boot() */
+#endif
     }
 
     spinlock_init(&mmu_lock);
@@ -754,6 +820,11 @@ void mmu_map(uintptr_t phys, uintptr_t virt, uintptr_t length, uint32_t attr_low
 {
     uint64_t attrs = make_attrs(attr_low, attr_high);
     uintptr_t virt_start = virt;
+
+    /* The lower half is not the same for everyone: the PPC and the user host have trees of their own there, with ASIDs.
+       A global entry of this tree would match in theirs too and stand beside the entry they have for that address. */
+    if (!(virt >> 63))
+        attrs |= MMU_NG;
     uintptr_t mapped;
  
     DMAP(kprintf("[MMU] mmu_map(%p, %p, %x, %04x00000000%04x)\n", phys, virt, length, attr_high, attr_low));

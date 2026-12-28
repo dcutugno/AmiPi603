@@ -62,6 +62,12 @@
     Set 1 for 603e system mode: reset from a raw ROM image at 0xfff00000, full MSR, exception vectors selected by
     MSR[IP], illegal instructions raise a program exception. The WarpOS-like built-in ROM is not used then.
 */
+/* 1: the PowerPC engine of src/ppc runs the guest instead of the translator of Emu68. System mode only.
+   Set by the CMake option of the same name, which also adds the engine's files. */
+#ifndef PPC_ENGINE_OWN
+#define PPC_ENGINE_OWN 0
+#endif
+
 #ifndef PPC_SYSTEM_MODE
 #define PPC_SYSTEM_MODE         0
 #endif
@@ -253,8 +259,9 @@
 
 /* Memory of the Blizzard PPC board, from 0x40000000: 256MB as the real board takes (two 128MB modules), or 512MB
    (0x20000000), which needs a flash that sizes that much, see boards/blizzardppc.c.
-   Experiment, Pi 5 only (-DBPPC_RAM_EXPERIMENT=1): any multiple of 64MB up to 960MB (0x3c000000); what fits beside
-   the emulator's own memory is checked at start (aarch64/start.c). */
+   Experiment (-DBPPC_RAM_EXPERIMENT=1): any multiple of 64MB up to 960MB (0x3c000000); what fits beside
+   the emulator's own memory is checked at start (aarch64/start.c). On the Pi 4 the board memory is the Pi's memory
+   from 0 (RAM_HOST in boards/blizzardppc.c), so the Pi's first block must reach past it: 2 GB of memory or more. */
 #ifndef BPPC_RAM_SIZE
 #define BPPC_RAM_SIZE           0x10000000u
 #endif
@@ -262,10 +269,47 @@
 #define BPPC_RAM_EXPERIMENT     0
 #endif
 #if BPPC_RAM_SIZE != 0x10000000u && BPPC_RAM_SIZE != 0x20000000u
-#if !(defined(BCM2712) && BPPC_RAM_EXPERIMENT) || BPPC_RAM_SIZE < 0x10000000u || BPPC_RAM_SIZE > 0x3c000000u || (BPPC_RAM_SIZE & 0x03ffffffu)
+#if !BPPC_RAM_EXPERIMENT || BPPC_RAM_SIZE < 0x10000000u || BPPC_RAM_SIZE > 0x3c000000u || (BPPC_RAM_SIZE & 0x03ffffffu)
 #error BPPC_RAM_SIZE_must_be_256MB_or_512MB
 #endif
 #endif
+/* Experiment, Pi 5 only: the emulator's own areas (page pool, both JITs, its image and heap) go to the end of the
+   first memory block of the Pi (below 0x3e000000) and the block of the board memory stays whole: up to 960MB fit. */
+#ifndef BPPC_LOW_HOST
+#define BPPC_LOW_HOST           0
+#endif
+#if BPPC_LOW_HOST && !(defined(BCM2712) && BPPC_RAM_EXPERIMENT)
+#error BPPC_LOW_HOST_needs_the_Pi_5_memory_experiment
+#endif
+/* Experiment on top of it: BPPC_EXTRA_RAM more bytes for the PPC only, taken from the first block of the Pi at
+   BPPC_EXTRA_PA. The 68k keeps seeing a board of BPPC_RAM_SIZE; for the PPC the new memory sits in front of the
+   last megabyte of the board (the part the boot loader keeps out of the free memory), which so stays the end of the
+   memory. The size the kernel is told must be raised by the same amount, see boards/blizzardppc.c.
+   On the Pi 4 the emulator stays at the end of the Pi's memory and the extra memory comes from the start of the
+   second block: -DBPPC_EXTRA_PA=0x40000000u. */
+#ifndef BPPC_EXTRA_RAM
+#define BPPC_EXTRA_RAM          0
+#endif
+/* The kernel of AmigaOS 4.1 gets larger heap ranges in memory at PPC start, see boards/os4_heaps.h. The extra memory
+   is of no use without it: the kernel is not told about memory the firmware does not announce there. */
+#ifndef BPPC_OS4_HEAPS
+#define BPPC_OS4_HEAPS          0
+#endif
+#ifndef BPPC_EXTRA_PA
+#define BPPC_EXTRA_PA           0x08000000u
+#endif
+#define BPPC_EXTRA_VA           0xb0000000u     /* where it is in the address space of the 68k: unused there */
+/* Pi 4: where the 2 MiB of board memory at 0x40e00000 are in the Pi's memory (0x00e00000 of the Pi holds the Kickstart
+   and the flash, see HOLE_* in boards/blizzardppc.c): right behind the board memory. Up to 512 MiB as it always was. */
+#define BPPC_HOLE_HOST          (BPPC_RAM_EXPERIMENT ? BPPC_RAM_SIZE : BPPC_RAM_SIZE + 0x00e00000u)
+/* Pi 4: the 2 MiB the USB host keeps for its transfers (usb/usb_pi.c), behind that in the Pi's first block */
+#define BPPC_USB_ARENA_PA       (BPPC_RAM_EXPERIMENT ? BPPC_RAM_SIZE + 0x00400000u : BPPC_RAM_SIZE + 0x01200000u)
+#if BPPC_EXTRA_RAM != 0
+#if (defined(BCM2712) && !BPPC_LOW_HOST) || (!defined(BCM2712) && BPPC_EXTRA_PA < 0x40000000u) || !BPPC_OS4_HEAPS || BPPC_Z3_RAM + 0 != 0 || (BPPC_EXTRA_RAM & 0x001fffffu) || BPPC_EXTRA_RAM > 0x40000000u || BPPC_EXTRA_PA < 0x04000000u || (BPPC_EXTRA_PA & 0x001fffffu)
+#error BPPC_EXTRA_RAM_needs_BPPC_LOW_HOST_and_2MB_alignment
+#endif
+#endif
+
 /* Experiment: the top BPPC_Z3_RAM bytes of that memory are not the board's but a Zorro III memory board of their own,
    right behind it (a power of two from 64MB, at an address aligned to its size). */
 #ifndef BPPC_Z3_RAM
@@ -310,6 +354,15 @@
 #ifndef PPC_SYSTEM_PVR
 #define PPC_SYSTEM_PVR          0x00060401
 #endif
+
+/* A little-endian user-level program under the firmware (src/aarch64/user_host.c): its memory in MiB, 0 leaves it out */
+#ifndef USER_HOST_MB
+#define USER_HOST_MB            0
+#endif
+#ifndef USER_HOST_TRACE         /* a trial: the user host prints its calls to the GPU's device from the first job on */
+#define USER_HOST_TRACE         0
+#endif
+#define USER_HOST               (USER_HOST_MB > 0)
 
 #define EMU68_USE_LRU           1
 #define EMU68_LRU_WAY_COUNT     4

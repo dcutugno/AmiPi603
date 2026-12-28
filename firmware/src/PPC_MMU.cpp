@@ -18,23 +18,38 @@
 
 #define restrict __restrict__
 
-#include <emu68/LRUCache>
 
+#if PI5_RAMPERF
+#include "ramperf.h"
+#endif
 #include "config.h"
+#if !PPC_ENGINE_OWN
+#include <emu68/LRUCache>
+#endif
 #if PI5_TRANSFER_TRACE
 #include <emu68/ppc/transfer_trace.h>
 #endif
 
+#if !PPC_ENGINE_OWN
 #include <emu68/ppc/fault_search.hpp>
+#endif
 #if PI5_MMU_PROFILE
 #include <emu68/ppc/mmu_profile.hpp>
 static Pi5MmuProfile pi5_mmu;
 extern "C" uint32_t pi5_mmu_query(unsigned selector) { return pi5_mmu.query(selector); }
 extern "C" void pi5_mmu_chip(uint32_t addr, int size, int write, uint32_t value) { pi5_mmu.chip(addr, size, write, value); }
 #endif
+#if PPC_ENGINE_OWN
+#include "ppc/machine.h"
+extern "C" {
+#define PPC_NO_LIBC_DECLS
+#include "ppc/ppc.h"
+}
+#else
 #include "PPC.h"
 #include "ppc_fast_indirect.h"
 #include "A64.h"
+#endif
 #include "support.h"
 #include "mmu.h"
 #include "globals.h"
@@ -47,8 +62,10 @@ extern "C" { extern volatile uint32_t ppc_watch_ea; }     /* write watch, see PP
 
 namespace Emu68::PPC {
 
+#if !PPC_ENGINE_OWN
 extern LRUCache cache;
 extern TLSF jit_ppc;
+#endif
 
 enum { ROOT_REAL, ROOT_DSUP, ROOT_DUSER, ROOT_FETCH, ROOT_COUNT };
 
@@ -356,6 +373,10 @@ uint32_t ppc_verified[32][3];   /* the latest verified blocks: address, epoch it
 
 static void invalidateCode()
 {
+#if PI5_RAMPERF
+    rd_inc(RD_CODE);
+#endif
+
 #if PPC_FAST_INDIRECT_ACTIVE
     invalidateFastMemos(GET_HOST_CTX(), PPC_FI_GEN_CODE);
 #endif
@@ -365,8 +386,12 @@ static void invalidateCode()
 #if PI5_MMU_PROFILE
     pi5_mmu.event(12);
 #endif
+#if PPC_ENGINE_OWN
+    ppc_flush_all();
+#else
     __asm__ volatile("mov " EPOCH_ASM ", %w0"::"r"(GET_EPOCH() + 4));
     cache.invalidateAll();
+#endif
     unmapRange(ROOT_FETCH, 0, SZ_4G);
 }
 
@@ -402,6 +427,11 @@ extern "C" __attribute__((weak)) int PPCBridgeIO(uint64_t *value, uint64_t *valu
 /* Operations requested by translated code through PPCState.INT.MMU, operand in MMU_ARG */
 void PPCMMUOp(struct PPCState *ctx, uint8_t op)
 {
+#if PI5_RAMCOST
+    const bool fill=op==MMU_OP_TLBLD || op==MMU_OP_TLBLI;
+    if (fill) rd_inc(RD_FILLS);
+    RdTimer cost(op==MMU_OP_TLBIE ? 0 : fill ? 1 : 3);
+#endif
 #if PPC_FAST_INDIRECT_ACTIVE
     if (op == MMU_OP_TLBIE || op == MMU_OP_TLBLI) {
         invalidateFastMemos(ctx, PPC_FI_GEN_TLB);
@@ -417,6 +447,10 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
     switch (op)
     {
         case MMU_OP_TLBIE:
+#if PI5_RAMPERF
+            rd_inc(RD_TLBIE);
+#endif
+
 #if PI5_MMU_PROFILE
             pi5_mmu.event(5);
             pi5_mmu.invalidate(tlb, DTLB_SETS, ITLB_SETS, tlbClass);
@@ -464,10 +498,14 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
                 paths, including blocks whose ITLB entry was replaced, without lists or a global epoch change.
                 Fetch mappings are removed on replacement too, so only resident entries need unmapping here.
             */
+#if PPC_ENGINE_OWN
+            ppc_drop_class(tlbClass);
+#else
             if (++ppc_itlb_generation[tlbClass] == 0) {
                 /* On wrap, the global epoch prevents an old generation from becoming current again. */
                 invalidateCode();
             }
+#endif
             break;
 
         case MMU_OP_TLBLD:
@@ -493,10 +531,16 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
                     /* An eviction or a change of PP on the same physical page can invalidate a hot
                        block. Recheck all privilege modes and segment aliases in the class. Changes to
                        R/C alone do not affect instruction fetch. */
+#if PPC_ENGINE_OWN
+                    if (instr && e->cmp &&
+                        (e->cmp != entry.cmp || e->epn != entry.epn || ((e->rpa ^ entry.rpa) & 3u)))
+                        ppc_drop_class(tlbClass);
+#else
                     if (instr && e->cmp &&
                         (e->cmp != entry.cmp || e->epn != entry.epn || ((e->rpa ^ entry.rpa) & 3u)) &&
                         ++ppc_itlb_generation[tlbClass] == 0)
                         invalidateCode();
+#endif
                     if (instr)
                         dropCodeEntry(ctx, e);
                     else
@@ -898,7 +942,8 @@ void PPCMMUDescribe(struct PPCState *ctx, uint32_t ea)
         kprintf("[PPC]   %s: pa=%08x span=%08x host=%08x desc=%08x%08x", kind == FETCH ? "fetch" : "read", a.pa, a.span,
             (uint32_t)host, (uint32_t)(desc >> 32), (uint32_t)desc);
         if (desc) {
-            const uint32_t *p = (const uint32_t *)(0xffffff9000000000ULL + (host & ~3ULL));
+            /* the memory is where the descriptor says, not at the 68k address */
+            const uint32_t *p = (const uint32_t *)(0xffffff9000000000ULL + (desc & 0x0000fffffffff000ULL & ~(size - 1)) + (host & (size - 1) & ~3ULL));
             kprintf(" mem=%08x %08x %08x %08x", p[-1], p[0], p[1], p[2]);
         }
         kprintf("\n");
@@ -1006,6 +1051,9 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
     static uint8_t zero_page[4096] __attribute__((aligned(4096)));
 #if PPC_PERF
     PerfTimer perf(2);
+#endif
+#if PI5_RAMCOST
+    RdTimer cost(2);
 #endif
 #if PI5_MMU_PROFILE
     pi5_mmu.event(13);
@@ -1154,6 +1202,19 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
         return 0;
     }
 
+#if PPC_ENGINE_OWN
+    /* The PPC exception: the engine says which instruction this is, and its exit writes the registers back */
+    {
+        uint32_t pc;
+        if (ppc_locate((const void *)elr, &pc) > 0) {
+            raise(ctx, ea, a);
+            ctx->PC = pc;
+            frame[0] = PPC_EXIT_EVENT;
+            __asm__ volatile("msr ELR_EL1, %0"::"r"(ppc_fault_exit()));
+            return 1;
+        }
+    }
+#else
     /* The PPC exception: leave the block through the exit stub of the instruction */
     const uint64_t entry = frame[12];
     const PPCTranslationUnit *unit = (PPCTranslationUnit *)((entry & ~0x0000001000000000ULL) - sizeof(PPCTranslationUnit));     /* The code follows the structure */
@@ -1174,6 +1235,8 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
             return 1;
         }
     }
+
+#endif
 
     kprintf("[PPC] Memory exception %04x at %08x, but no exit stub for ARM code at %p\n", a.vec, ea, (void *)elr);
     return 0;

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* OS4 shell: wifistatus [scan|refresh|leave|join <network> [<passphrase>]]. No libc or linear-varargs calls.
-   A name or passphrase with spaces goes in double quotes. PiWiFi does the same in a window and keeps the network. */
+   A name or passphrase with spaces goes in double quotes. PiNet does the same in a window and keeps the network. */
 #include <dos/dos.h>
 #include <exec/execbase.h>
 #include <exec/errors.h>

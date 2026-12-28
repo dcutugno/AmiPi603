@@ -1,10 +1,32 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 // Independent register/ring consumer. DMA accesses use a separate memory image:
 // CPU stores are invisible until publish(), device stores until acquire().
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "model.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+/* READ(16) crosses 16 TiB with 4 KiB sectors. Linux overlayfs may
+ * refuse even a seek to that position. Use sparse shmem for the model. */
+static FILE *modelDisk(void)
+{
+#ifdef MFD_CLOEXEC
+    int fd = memfd_create("usb-model", MFD_CLOEXEC);
+    if (fd >= 0) {
+        FILE *f = fdopen(fd, "w+b");
+        if (f) return f;
+        close(fd);
+    }
+#endif
+    return tmpfile();
+}
 #define BASE UINT64_C(0x800000000)
 static void* memory(struct Model* m, uint64_t bus, size_t n)
 {
@@ -171,7 +193,7 @@ static unsigned control(struct Model* m, struct ModelDevice* d, uint64_t setup, 
         if(type==0xa3) {
             assert(req==0 && size==4 && child->hub_power);
             assert(m->now-child->powered_at >= (uint64_t)d->hub_power_good*2000);
-            unsigned status=!!child->connected | child->hub_enabled<<1 | child->hub_power<<8 |
+            unsigned status=(child->connected != 0) | child->hub_enabled<<1 | child->hub_power<<8 |
                 (child->speed==3?1u<<10:child->speed==2?1u<<9:0) | child->hub_changes<<16;
             if(child->hub_reset_stuck)status|=16;
             usbPutLe32(data,status);
@@ -271,9 +293,9 @@ static unsigned bulk(struct Model* m, struct ModelDevice* d, int in, uint8_t* da
             case 0x28: case 0x2a: case 0x88: case 0x8a: {
                 int wide = d->cdb[0] & 0x80;
                 uint64_t lba = wide ? usbBe64(d->cdb + 2) : usbBe32(d->cdb + 2);
-                unsigned count = wide ? usbBe32(d->cdb + 10) : d->cdb[7] * 256 + d->cdb[8];
+                unsigned count = wide ? usbBe32(d->cdb + 10) : d->cdb[7] * 256u + d->cdb[8];
                 assert(size == count * d->block_bytes && count && lba < d->blocks && count <= d->blocks - lba);
-                if (!d->disk[d->lun]) { d->disk[d->lun] = tmpfile(); assert(d->disk[d->lun]); }
+                if (!d->disk[d->lun]) { d->disk[d->lun] = modelDisk(); assert(d->disk[d->lun]); }
                 assert(in == !(d->cdb[0] & 2));
                 assert(!fseeko(d->disk[d->lun], (off_t)(lba * d->block_bytes), SEEK_SET));
                 if (in) {
@@ -416,7 +438,7 @@ void modelInit(struct Model* m, struct UsbHost* h)
         if (p >= 2 && p < 6) { m->dev[p].parent = 1; m->dev[p].hub_port = p - 1; }
         m->dev[p].port = p; m->dev[p].speed = 3; m->dev[p].block_bytes = 512; m->dev[p].blocks = 32768;
         /* Devices past the first six get their media when first used: keeps the open file count low. */
-        for (unsigned l = 0; l < 16 && p < 6; l++) { m->dev[p].disk[l] = tmpfile(); assert(m->dev[p].disk[l]); }
+        for (unsigned l = 0; l < 16 && p < 6; l++) { m->dev[p].disk[l] = modelDisk(); assert(m->dev[p].disk[l]); }
     }
 }
 void modelDestroy(struct Model* m)

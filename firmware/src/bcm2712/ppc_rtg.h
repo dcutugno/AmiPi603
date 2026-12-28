@@ -22,6 +22,11 @@ struct Pi5Scanout {
     unsigned reference;
 #endif
     uint8_t line[1920 * 4];
+    /* A rectangle of the guest's picture that another painter on this core owns (hole_w 0: none): never written here */
+    uint32_t hole_x, hole_y, hole_w, hole_h;
+    /* whole: that painter has the whole surface, the guest's picture is not painted at all. hole_offset: where the
+       guest's picture was in its memory when the place was given; a guest that shows another screen gets it back. */
+    uint32_t whole, hole_offset, offset;
 #if PI5_SCAN_DELTA
     /* Only the HDMI owner on core 0 touches these cached bytes. */
     uint8_t previous[1080][3840] __attribute__((aligned(64)));
@@ -58,6 +63,7 @@ static inline void pi5_fit(struct Pi5Scanout *a, const struct Pi5Screen *s,
         a->high[i] = hi;
     }
     a->width = a->cols = v->width;
+    a->hole_w = a->whole = 0;
 #if PI5_SCAN_DELTA
     a->cached_rows = a->cooldown = 0;
 #endif
@@ -79,6 +85,14 @@ static inline void pi5_fit(struct Pi5Scanout *a, const struct Pi5Screen *s,
         volatile uint32_t *p = (volatile uint32_t *)(s->base + y * s->pitch);
         for (unsigned x = 0; x < s->pitch / 4; ++x) p[x] = 0;
     }
+}
+
+/* The hole in row y of the guest's picture: its width in pixels (0: none) and where it starts */
+static inline unsigned pi5_hole(const struct Pi5Scanout *a, unsigned y, unsigned *x)
+{
+    if (!a->hole_w || y - a->hole_y >= a->hole_h) return 0;
+    *x = a->hole_x;
+    return a->hole_w;
 }
 
 static inline void pi5_vram_row(uint8_t *dst, uint8_t *const *pages, uint32_t at, uint32_t n)
@@ -172,12 +186,29 @@ static inline int pi5_same_span(const uint8_t *old, const uint8_t *src, unsigned
 static inline void pi5_delta_row(struct Pi5Scanout *a, volatile uint32_t *dst,
                                  uint8_t *const *pages, uint32_t at, unsigned y)
 {
+    unsigned hole_x = 0;
+    const unsigned hole = 2 * pi5_hole(a, y, &hole_x), hole_at = 2 * hole_x;   /* in bytes of the row */
     for (unsigned x = 0; x < 3840;) {
         unsigned off = at & 4095, n = 4096 - off;
         if (n > 256) n = 256;
         if (n > 3840 - x) n = 3840 - x;
         const uint8_t *page = pages[at >> 12];
         uint8_t *saved = a->previous[y] + x;
+        if (hole && x < hole_at + hole && x + n > hole_at) {
+            /* The span touches the hole: its pixels outside are painted every time, those inside never.
+             * What is remembered of the inside goes stale; the rows are painted anew when the hole ends. */
+            for (unsigned i = 0; i < n; i += 2) {
+                if (x + i - hole_at < hole) continue;
+                uint8_t lo = page ? page[off + i] : 0;
+                uint8_t hi = page ? page[off + i + 1] : 0;
+                saved[i] = lo;
+                saved[i+1] = hi;
+                dst[(x + i) / 2] = a->low[lo] | a->high[hi];
+            }
+            x += n;
+            at += n;
+            continue;
+        }
         if (y >= a->cached_rows || y < a->overlay_rows || !page || !pi5_same_span(saved, page + off, n)) {
             /* Render the same snapshot we remember, even if PPC is writing. */
             unsigned i = 0;
@@ -214,6 +245,15 @@ static inline void pi5_present(struct Pi5Scanout *a, const struct Pi5Screen *s,
 {
     if (!s->base || !pi5_view_valid(v)) return;
     if (a->width != v->width || a->height != v->height) pi5_fit(a, s, v);
+    a->offset = v->offset;
+    if (a->hole_w && a->hole_offset != v->offset) {     /* the guest shows another screen of the same size */
+        if (a->whole) pi5_fit(a, s, v);
+        a->hole_w = 0;
+#if PI5_SCAN_DELTA
+        a->cached_rows = 0;
+#endif
+    }
+    if (a->whole) return;
     const unsigned bytes = v->depth / 8;
 #if PI5_SCAN_DELTA
     if (v->depth == 16 && v->width == 1920 && v->height == 1080 &&
@@ -241,8 +281,11 @@ static inline void pi5_present(struct Pi5Scanout *a, const struct Pi5Screen *s,
         }
         a->cached_rows = a->cooldown ? 0 : y;
         for (; y < 1080; ++y) {
-            pi5_present565(a, (volatile uint32_t *)(s->base + y*s->pitch),
-                           pages, v->offset + y*3840, 1920);
+            volatile uint32_t *row = (volatile uint32_t *)(s->base + y*s->pitch);
+            unsigned hx = 0, hw = pi5_hole(a, y, &hx);
+            pi5_present565(a, row, pages, v->offset + y*3840, hw ? hx : 1920);
+            if (hw && hx + hw < 1920)
+                pi5_present565(a, row + hx + hw, pages, v->offset + y*3840 + 2*(hx + hw), 1920 - hx - hw);
             a->written += 1920;
         }
         a->overlay_rows = 0;
@@ -256,20 +299,27 @@ static inline void pi5_present(struct Pi5Scanout *a, const struct Pi5Screen *s,
         unsigned sy = (y * v->height + v->height / 2) / a->rows;
         const uint32_t at = v->offset + sy * v->pitch;
         volatile uint8_t *dst = s->base + (a->top + y) * s->pitch + a->left * s->bytes;
+        /* A hole is only given while the picture is shown one to one, so row y of the surface is row y of the guest */
+        unsigned hx = 0, hw = pi5_hole(a, y, &hx);
         if (bytes == 2 && s->bytes == 4 && a->cols == v->width && !(at & 1)
 #if PI5_RTG_PROFILE
             && !a->reference
 #endif
         ) {
-            pi5_present565(a, (volatile uint32_t *)dst, pages, at, a->cols);
+            pi5_present565(a, (volatile uint32_t *)dst, pages, at, hw ? hx : a->cols);
+            if (hw && hx + hw < a->cols)
+                pi5_present565(a, (volatile uint32_t *)dst + hx + hw, pages, at + 2*(hx + hw), a->cols - hx - hw);
             continue;
         }
         if (bytes == 4 && s->bytes == 4 && a->cols == v->width && !(at & 3)) {
-            pi5_present32((volatile uint32_t *)dst, pages, at, a->cols);
+            pi5_present32((volatile uint32_t *)dst, pages, at, hw ? hx : a->cols);
+            if (hw && hx + hw < a->cols)
+                pi5_present32((volatile uint32_t *)dst + hx + hw, pages, at + 4*(hx + hw), a->cols - hx - hw);
             continue;
         }
         pi5_vram_row(a->line, pages, at, v->width * bytes);
         for (unsigned x = 0; x < a->cols; ++x) {
+            if (x - hx < hw) continue;
             const uint8_t *p = a->line + bytes * a->source_x[x];
             unsigned b, g, r;
             if (bytes == 4) {

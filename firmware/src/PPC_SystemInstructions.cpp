@@ -9,6 +9,10 @@
 
 #define restrict __restrict__
 
+
+#if PI5_RAMPERF
+#include "ramperf.h"
+#endif
 #include <span>
 
 #include <emu68/LRUCache>
@@ -125,11 +129,15 @@ void writeDEC(PPCState *ctx, uint32_t value)
     uint64_t flags, now;
     __asm__ volatile("mrs %0, DAIF; msr daifset, #3; isb; mrs %1, CNTPCT_EL0"
                      : "=r"(flags), "=r"(now) :: "memory");
-#if PPC_IRQ_TIMING
+#if PPC_IRQ_TIMING || PI5_RAMPERF
     // Exclude software edges. Keep an earlier deadline if its IRQ raced mtdec.
     const uint64_t due = ctx->dec.scale && now >= ctx->dec.deadline ? ctx->dec.deadline : 0;
 #endif
     if (ctx->dec.write(now, value, scale)) {
+#if PI5_RAMPERF
+        if (!ctx->INT.DEC) rd_deadline(due);
+#endif
+
 #if PPC_IRQ_TIMING
         if (!ctx->INT.DEC) {
             ppc_dec_due = due;

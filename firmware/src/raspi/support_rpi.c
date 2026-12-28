@@ -272,11 +272,27 @@ static int mailboxBegin(void)
     return 1;
 }
 
+extern uint32_t *FBReq;
+
+/* Waits for the VideoCore's answer. On the Blizzard PPC board not without an end: the core that waits here holds the
+   mailbox, paints the screen and runs the GL host. Seen on the CM4 at a change of the screen mode (the cause was
+   ScreenLogEnd() missing): no answer ever came, and the picture stood still while the PPC went on.
+   After each second the state of the mailbox is logged; an answer that is in the request's buffer already (its word 1)
+   is taken as given; after five the caller goes on and finds its own request where the answer would be
+   (init_display(): a pitch of 0, so no frame buffer).
+   Limit: an answer that comes later still is dropped by the next mbox_send(). */
 static uint32_t mbox_recv(uint32_t channel)
 {
 	volatile uint32_t *mbox_read = (uint32_t*)(ARM_PERIIOBASE + 0xB880);
 	volatile uint32_t *mbox_status = (uint32_t*)(ARM_PERIIOBASE + 0xB898);
 	uint32_t response, status;
+#if PPC_BOARD
+	uint64_t start, now, frequency;
+	unsigned seconds = 0;
+
+	__asm__ volatile("mrs %0, CNTPCT_EL0" : "=r"(start));
+	__asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(frequency));
+#endif
 
 	do
 	{
@@ -284,6 +300,19 @@ static uint32_t mbox_recv(uint32_t channel)
 		{
 			status = LE32(*mbox_status);
 			dsb();
+#if PPC_BOARD
+			__asm__ volatile("mrs %0, CNTPCT_EL0" : "=r"(now));
+			if ((status & MBOX_RX_EMPTY) && now - start >= (seconds + 1) * frequency) {
+				const uint32_t tag = LE32(FBReq[2]);
+
+				arm_dcache_invalidate((intptr_t)FBReq, 64);
+				seconds++;
+				kprintf("[MBOX] no answer for %d s: tag %08x, request word 1 %08x, status %08x, to the VideoCore %08x\n",
+					seconds, tag, LE32(FBReq[1]), status, LE32(*(volatile uint32_t *)(ARM_PERIIOBASE + 0xB8B8)));
+				if ((LE32(FBReq[1]) & 0x80000000u) || seconds >= 5)
+					return 0;
+			}
+#endif
 		}
 		while (status & MBOX_RX_EMPTY);
 
@@ -306,6 +335,15 @@ static void mbox_send(uint32_t channel, uint32_t data)
 
 	data &= ~MBOX_CHANMASK;
 	data |= channel & MBOX_CHANMASK;
+
+#if PPC_BOARD
+	/* The mailbox is ours: what lies in it is the late answer to a request given up in mbox_recv() */
+	while (!(LE32(*mbox_status) & MBOX_RX_EMPTY))
+	{
+		kprintf("[MBOX] late answer %08x dropped\n", LE32(*(volatile uint32_t *)(ARM_PERIIOBASE + 0xB880)));
+		dsb();
+	}
+#endif
 
 	do
 	{
@@ -576,8 +614,12 @@ uint32_t enable_unicam_domain()
 
 uint32_t display_depth = 16;    /* bits per pixel of the next init_display(); 32: bytes blue, green, red, unused */
 
+void ScreenLogEnd(void);
+
 void init_display(struct Size dimensions, void **framebuffer, uint32_t *pitch)
 {
+    ScreenLogEnd();     /* the VideoCore takes the buffer of the start screen back below */
+
     if (!mailboxBegin()) {
         return;
     }

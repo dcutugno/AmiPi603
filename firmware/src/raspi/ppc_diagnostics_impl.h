@@ -225,6 +225,14 @@ DIAG_INTEGER void ppcDiagnosticPoll(uint64_t now, uint64_t freq)
         char* out = diagText(line, "\n[PPC-HEARTBEAT] no C turn for >=5s");
         out = diagHex(out, " last-C-PC=", __atomic_load_n(&ppc_heartbeat.pc, __ATOMIC_RELAXED), 8);
         out = diagHex(out, " last-C-MSR=", __atomic_load_n(&ppc_heartbeat.msr, __ATOMIC_RELAXED), 8);
+#if USER_HOST
+        {
+            extern volatile uint32_t ppc_io_mark, user_host_mark, user_host_stage;
+            out = diagHex(out, " io=", ppc_io_mark, 8);
+            out = diagHex(out, " host=", user_host_mark, 8);
+            out = diagHex(out, "/", user_host_stage, 1);
+        }
+#endif
         *out++ = '\n';
         diagLog(line, out - line);
         reported = 1;

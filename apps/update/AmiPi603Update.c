@@ -3,9 +3,12 @@
  * AmiPi603Update: update the AmiPi603 firmware, the AmigaOS drivers, the programs or all of them from the newest
  * release on GitHub, from AmigaOS 4.1. Run it from Workbench or from a Shell:
  *
- *     AmiPi603Update [FIRMWARE] [DRIVERS] [APPS] [ALL] [CHECK] [DOWNLOAD] [PAL|NTSC] [TAG v0.2.6] [FORCE]
+ *     AmiPi603Update [FIRMWARE] [DRIVERS] [APPS] [ALL] [CHECK] [DOWNLOAD] [PAL|NTSC] [TAG v0.2.6] [FORCE] [FILE zip]
  *
  * CHECK only shows the newest and the installed versions; DOWNLOAD fetches, checks and unpacks to T: only.
+ * FILE (the button "From file..." in the window) takes the release zip from a disk, a USB drive for example, instead of
+ * from GitHub: AmiPi603-<version>-pal.zip or -ntsc.zip under its own name. No network is needed. Its files are checked
+ * against the SHA256SUMS.txt inside: that finds a damaged file, it does not tell where the zip came from.
  * The programs need no restart; which ones there are comes from the release (AmiPi603.req). The release also says there
  * what its parts need from each other: when the part asked for needs a newer firmware or newer drivers than
  * the ones installed, the window proposes to update those too; from a Shell it says so and stops (FORCE:
@@ -23,7 +26,7 @@
 #include <stddef.h>
 
 #define REPO        "itk80/AmiPi603"
-#define VERSION_TAG "$VER: AmiPi603Update 1.3 (25.12.2026)"
+#define VERSION_TAG "$VER: AmiPi603Update 1.4 (28.12.2026)"
 #define ROM_SIZE    (1024 * 1024)
 #define KICK_SIZE   (512 * 1024)
 
@@ -34,6 +37,12 @@ static int mem_eq(const void *a, const void *b, size_t n)
 {
     const uint8_t *x = a, *y = b;
     while (n--) if (*x++ != *y++) return 0;
+    return 1;
+}
+/* The text s starts with the n characters of key; reads no further than the end of s */
+static int mem_eq_max(const char *s, const char *key, size_t n)
+{
+    while (n--) if (!*s || *s++ != *key++) return 0;
     return 1;
 }
 static void mem_copy(void *d, const void *s, size_t n) { uint8_t *x = d; const uint8_t *y = s; while (n--) *x++ = *y++; }
@@ -185,6 +194,58 @@ static int parse_release(const char *json, size_t length, const char *mode, stru
         sizeof r->zip, mode), sizeof r->zip, ".zip");
     if (!find_asset(json, end, "AmiPi603.req", r->req_url, sizeof r->req_url, r->req_digest)) r->req_url[0] = 0;
     return find_asset(json, end, r->zip, r->url, sizeof r->url, r->digest);
+}
+
+/* The release a zip on a disk is, from its name: AmiPi603-0.4.1-pal.zip, also as a browser names a second download,
+   "AmiPi603-0.4.1-pal (1).zip". Fills tag, version and zip (the name on GitHub) and mode; 0 if it is no such name. */
+static int parse_file_name(const char *path, struct release *r, char mode[5])
+{
+    const char *p = path;
+    size_t n = 0;
+    for (const char *s = path; *s; s++) if (*s == '/' || *s == ':') p = s + 1;
+    if (!mem_eq_max(p, "AmiPi603-", 9)) return 0;
+    p += 9;
+    r->version[0] = r->tag[0] = r->zip[0] = r->url[0] = r->req_url[0] = mode[0] = 0;
+    while ((*p >= '0' && *p <= '9') || *p == '.') {
+        if (n + 1 >= sizeof r->version - 1) return 0;
+        r->version[n++] = *p++;
+    }
+    r->version[n] = 0;
+    if (!n || *p++ != '-') return 0;
+    if (mem_eq_max(p, "pal", 3)) { add(mode, 5, "pal"); p += 3; }
+    else if (mem_eq_max(p, "ntsc", 4)) { add(mode, 5, "ntsc"); p += 4; }
+    else return 0;
+    if (*p != '.' && *p != ' ' && *p != '(') return 0;
+    n = str_len(p);
+    if (n < 4 || !mem_eq(p + n - 4, ".zip", 5)) return 0;
+    add(add(r->tag, sizeof r->tag, "v"), sizeof r->tag, r->version);
+    add(add(add(add(add(r->zip, sizeof r->zip, "AmiPi603-"), sizeof r->zip, r->version), sizeof r->zip, "-"),
+        sizeof r->zip, mode), sizeof r->zip, ".zip");
+    return 1;
+}
+
+/* The next line "<64 hex digits>  <file name>" of a SHA256SUMS.txt. 1: digest and name; 0: the end; -1: a line that is
+   not one, or a name that is not that of a file in the same drawer */
+static int next_sum(const char **at, const char *end, char digest[65], char *name, size_t max)
+{
+    const char *p = *at;
+    size_t n = 0;
+    while (p < end && (*p == '\n' || *p == '\r')) p++;
+    if (p >= end) return 0;
+    for (; n < 64; n++, p++) {
+        if (p >= end || !((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return -1;
+        digest[n] = *p;
+    }
+    digest[64] = 0;
+    if (p + 2 >= end || *p++ != ' ' || (*p != ' ' && *p != '*')) return -1;
+    p++;
+    for (n = 0; p < end && *p != '\n' && *p != '\r'; p++) {
+        if (*p == '/' || *p == ':' || n + 1 >= max) return -1;
+        name[n++] = *p;
+    }
+    name[n] = 0;
+    *at = p;
+    return n ? 1 : -1;
 }
 
 /* ------------------------------------------------------------------ the programs and their versions */
@@ -344,6 +405,15 @@ static int new_rom(const uint8_t *old, size_t old_size, const uint8_t *mini, siz
     return 1;
 }
 
+/* Where the ROM and its Wi-Fi files end in rom-bppc.bin: at the archive of the GL host, if one follows them (a gzip
+   header on a 4096-byte boundary, as the kernels look for it), else at the file's end. */
+static size_t rom_end(const uint8_t *rom, size_t size)
+{
+    for (size_t at = ROM_SIZE; at + 3 <= size; at += 4096)
+        if (rom[at] == 0x1f && rom[at + 1] == 0x8b && rom[at + 2] == 0x08) return at;
+    return size;
+}
+
 /* ------------------------------------------------------------------ HTTP */
 
 /* https://host/path: host into host, the path (from its '/') returned; NULL if not https or too long */
@@ -407,6 +477,29 @@ int main(int argc, char **argv)
     struct release r;
     int status;
     size_t body;
+    {   /* a release zip on a disk: the release from its name, the list of sums inside */
+        char m[5], digest[65], name[16];
+        const char *good = "81c8f7117854df03482457048e69587fc645580b79599d4abddd393299656cfa  a.device\r\n"
+                           "e66d29d46d7d55b7961226ea3a72fa3e24d465dcb2945e4b5132c524e8042938 *b\n", *at = good, *end = good + strlen(good);
+        static const char *const bad[] = { "USB256:AmiPi603-0.4.1.zip", "AmiPi603-0.4.1-pal", "AmiPi603-0.4.1-palx.zip", "AmiPi603--pal.zip",
+            "AmiPi603-Card-Maker-0.4.1-macos.zip", "AmiPi603-0.4.1-pal/other.zip", "AmiPi603", "", "x:", "AmiPi603-0.4.1-ntsc.lha",
+            "AmiPi603-1111111111111111111111111111111111111111-pal.zip" };
+        CHECK("file name", parse_file_name("USB256:AmiPi603-0.4.1-pal.zip", &r, m) && !strcmp(r.tag, "v0.4.1") && !strcmp(r.version, "0.4.1")
+              && !strcmp(r.zip, "AmiPi603-0.4.1-pal.zip") && !strcmp(m, "pal"));
+        CHECK("file name, second download", parse_file_name("USB256:dl/AmiPi603-0.4.1-ntsc (1).zip", &r, m) && !strcmp(m, "ntsc")
+              && !strcmp(r.zip, "AmiPi603-0.4.1-ntsc.zip"));
+        for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK("other names refused", !parse_file_name(bad[i], &r, m));
+        CHECK("first sum", next_sum(&at, end, digest, name, sizeof name) == 1 && !strcmp(name, "a.device") && digest[63] == 'a');
+        CHECK("second sum", next_sum(&at, end, digest, name, sizeof name) == 1 && !strcmp(name, "b"));
+        CHECK("end of the sums", next_sum(&at, end, digest, name, sizeof name) == 0);
+        for (size_t n = 1; n < 66; n++) { at = good; CHECK("cut list", next_sum(&at, good + n, digest, name, sizeof name) == -1); }
+        for (int i = 0; i < 3; i++) {
+            char line[100];
+            snprintf(line, sizeof line, "%.64s  %s", good, i == 0 ? "S:User-Startup" : i == 1 ? "../x" : "a-name-longer-than-fits");
+            at = line;
+            CHECK("names outside the drawer", next_sum(&at, line + strlen(line), digest, name, sizeof name) == -1);
+        }
+    }
     sha_of((const uint8_t *)"abc", 3, hex);
     CHECK("sha abc", !strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
     sha_of((const uint8_t *)"", 0, hex);
@@ -459,6 +552,14 @@ int main(int argc, char **argv)
         CHECK("minirom placed", !memcmp(out + KICK_SIZE, mini, sizeof mini) && out[KICK_SIZE + 300] == 0xff
               && out[ROM_SIZE - 1] == 0xff);
         CHECK("wifi files kept", !memcmp(out + ROM_SIZE, old + ROM_SIZE, 64));
+        {
+            static uint8_t with[ROM_SIZE + 8192 + 16];
+            memcpy(with + ROM_SIZE, "AP603WF1", 8);
+            CHECK("no archive: the whole file", rom_end(with, sizeof with) == sizeof with);
+            memcpy(with + ROM_SIZE + 8192, "\x1f\x8b\x08", 3);
+            memcpy(with + ROM_SIZE + 100, "\x1f\x8b\x08", 3);        /* not on a boundary: Wi-Fi data */
+            CHECK("archive found", rom_end(with, sizeof with) == ROM_SIZE + 8192);
+        }
         mini[0] = 0;
         CHECK("bad minirom refused", !new_rom(old, sizeof old, mini, sizeof mini, out));
         mini[0] = 0x11; old[ROM_SIZE] = 'X';
@@ -553,6 +654,8 @@ int main(int argc, char **argv)
 #include <proto/gadtools.h>
 #include <proto/graphics.h>
 #include <libraries/gadtools.h>
+#include <libraries/asl.h>
+#include <interfaces/asl.h>
 #include <proto/bsdsocket.h>
 #include <proto/amisslmaster.h>
 #include <proto/amissl.h>
@@ -720,6 +823,9 @@ static int save(const char *name, const uint8_t *data, size_t n)
     BPTR f = IDOS->Open(IDOS, name, MODE_NEWFILE);
     int ok = f && IDOS->Write(IDOS, f, data, n) == (int32)n;
     if (f) ok = IDOS->Close(IDOS, f) && ok;
+    /* CrossDOSFileSystem 53.11 keeps the last part of a file it has just written back and gives the disk's old content
+       to who reads it meanwhile (measured: 744 KB of 13.9 MB, still after 12 seconds; none after this call) */
+    if (ok) IDOS->FlushVolume(IDOS, name);
     return ok;
 }
 /* The whole file in a new buffer (FreeVec it), or NULL */
@@ -805,8 +911,8 @@ static int update_firmware(const char *dir, const char *tag)
     static const char *const needed[] = { BOOT "config.txt", BOOT "AmiPi603.img", BOOT "rom-bppc.bin",
                                           BOOT "overlays/emu68.dtbo" };
     char path[160];
-    uint8_t *img, *dtbo, *mini, *rom, *fresh;
-    size_t img_n = 0, dtbo_n = 0, mini_n = 0, rom_n = 0;
+    uint8_t *img, *dtbo, *mini, *rom, *fresh, *gl;
+    size_t img_n = 0, dtbo_n = 0, mini_n = 0, rom_n = 0, gl_n = 0, keep, fresh_n;
     int ok = 0;
     if (!boot_mount()) return 0;
     for (unsigned i = 0; i < 4; i++)
@@ -819,14 +925,24 @@ static int update_firmware(const char *dir, const char *tag)
     path[0] = 0; dtbo = load(add(add(path, sizeof path, dir), sizeof path, "/emu68.dtbo"), &dtbo_n);
     path[0] = 0; mini = load(add(add(path, sizeof path, dir), sizeof path, "/minirom.bin"), &mini_n);
     rom = load(BOOT "rom-bppc.bin", &rom_n);
-    fresh = rom ? alloc(rom_n) : NULL;
+    /* The archive of the GL host (Mesa and its server, in releases from 0.4.1 on) goes behind the ROM and the Wi-Fi
+       files, on a 4096-byte boundary, in place of the one the card has. A release without it keeps the card's. */
+    path[0] = 0; add(add(path, sizeof path, dir), sizeof path, "/AmiPi603-gl.tgz");
+    gl = exists(path) ? load(path, &gl_n) : NULL;
+    keep = gl && rom ? (rom_end(rom, rom_n) + 4095) & ~(size_t)4095 : rom_n;
+    fresh_n = keep + gl_n;
+    fresh = rom ? alloc(fresh_n > rom_n ? fresh_n : rom_n) : NULL;
     if (!img || !dtbo || !mini || !rom || !fresh) say("Cannot read the new or the old firmware files.", NULL);
     else if (!new_rom(rom, rom_n, mini, mini_n, fresh)) say("rom-bppc.bin or minirom.bin is not an AmiPi603 file.", NULL);
     else {
         say("Writing AmiPi603.img ...", NULL);
         ok = replace(BOOT "AmiPi603.img", img, img_n);
         if (ok) { say("Writing overlays/emu68.dtbo ...", NULL); ok = replace(BOOT "overlays/emu68.dtbo", dtbo, dtbo_n); }
-        if (ok) { say("Writing rom-bppc.bin (Kickstart and Wi-Fi files kept) ...", NULL); ok = replace(BOOT "rom-bppc.bin", fresh, rom_n); }
+        if (gl) {
+            for (size_t i = rom_n; i < keep; i++) fresh[i] = 0;
+            mem_copy(fresh + keep, gl, gl_n);
+        }
+        if (ok) { say("Writing rom-bppc.bin (Kickstart and Wi-Fi files kept) ...", NULL); ok = replace(BOOT "rom-bppc.bin", fresh, fresh_n); }
         /* One card for the Pi 4 and the Pi 5 (0.3.0 on): the Pi 5 kernel too, when the card and the release have it */
         path[0] = 0; add(add(path, sizeof path, dir), sizeof path, "/AmiPi603-pi5.img");
         if (ok && exists(path) && exists(BOOT "AmiPi603-pi5.img")) {
@@ -840,6 +956,7 @@ static int update_firmware(const char *dir, const char *tag)
         IDOS->FlushVolume(IDOS, BOOT);
     }
     IExec->FreeVec(IExec, img); IExec->FreeVec(IExec, dtbo); IExec->FreeVec(IExec, mini); IExec->FreeVec(IExec, rom); IExec->FreeVec(IExec, fresh);
+    IExec->FreeVec(IExec, gl);
     return ok;
 }
 
@@ -910,6 +1027,7 @@ static int program_count = 5;
 static char have[PROGRAMS][16], there[PROGRAMS][16];    /* installed (from the file's $VER) and in the release; "" if none */
 static int force;                       /* FORCE: install just what was asked, whatever the release needs */
 static int ready;                       /* rel is valid */
+static char local[200];                 /* the zip on a disk rel is, "" when it is GitHub's */
 
 static void installed(void)
 {
@@ -959,8 +1077,115 @@ static unsigned settle(unsigned wanted, const struct needs *needs)
     }
     add(text, sizeof text, more & P_FIRMWARE ? "\n\nUpdate the firmware and the drivers too?\n(Without them the new parts may do less, or not work.)"
                                              : "\n\nUpdate the drivers too?\n(Without them the new programs may do less.)");
-    answer = ask(text, "Update those too|Only what I chose|Cancel");
+    answer = ask(text, more == P_FIRMWARE ? "Firmware too|Only what I chose|Cancel" :
+                       more == P_DRIVERS ? "Drivers too|Only what I chose|Cancel" : "Firmware and drivers too|Only what I chose|Cancel");
     return answer == 1 ? wanted | more : answer == 2 ? wanted : 0;
+}
+
+/* "Update all...": the firmware goes along only when the user says so here. 1: drivers and programs, 2: the firmware
+   too, 0: cancelled */
+static int ask_firmware(void)
+{
+    char text[500] = "Release ";
+    add(add(add(add(add(add(text, sizeof text, rel.tag), sizeof text, " also brings firmware: the files the Raspberry Pi starts from\n"
+        "(AmiPi603.img, rom-bppc.bin and others on the boot partition of the card).\n\nInstalled firmware: "), sizeof text, firmware),
+        sizeof text, "\nFirmware of the release: "), sizeof text, rel.tag), sizeof text, "\n\nThe files it replaces are kept as *.prev. "
+        "Update the firmware too?");
+    return ask(text, "Only drivers and programs|Firmware too|Cancel");
+}
+
+/* The programs a release brings, from its AmiPi603.req */
+static void take_programs(const uint8_t *req, size_t n)
+{
+    static char names[PROGRAMS][32], versions[PROGRAMS][16], paths[PROGRAMS][64];
+    const int count = parse_programs((const char *)req, n, names, versions, paths);
+    if (!count) return;
+    mem_copy(program_name, names, sizeof names);        /* the release's list replaces the one known so far */
+    mem_copy(program_path, paths, sizeof paths);
+    mem_copy(there, versions, sizeof versions);
+    program_count = count;
+    installed();
+}
+
+/* The drawer the zip of rel unpacks to */
+static char *release_dir(char *dir, size_t max)
+{
+    dir[0] = 0;
+    return add(add(add(add(dir, max, WORK "/AmiPi603-"), max, rel.version), max, "-"), max, mode);
+}
+
+/* Unpack the zip of rel to release_dir() */
+static int unpack(const char *zipname)
+{
+    char dir[96], cmd[320] = "xadUnFile \"";
+    add(add(add(cmd, sizeof cmd, zipname), sizeof cmd, "\" " WORK "/"), sizeof cmd, " OVERWRITE QUIET");
+    if (shell(cmd) == 0 && exists(release_dir(dir, sizeof dir))) return 1;
+    say("Cannot unpack the release.", NULL);
+    return 0;
+}
+
+/* Unpack the zip on the disk and check every file against the list inside */
+static int unpack_local(void)
+{
+    char dir[96], path[160] = "", name[64], want[65], got[65];
+    const char *at;
+    uint8_t *sums;
+    size_t n = 0;
+    int line, files = 0;
+    IDOS->CreateDir(IDOS, WORK);
+    add(add(path, sizeof path, release_dir(dir, sizeof dir)), sizeof path, "/SHA256SUMS.txt");
+    IDOS->Delete(IDOS, path);           /* one from an earlier zip proves nothing about this one */
+    say("Unpacking ", local);
+    if (!unpack(local)) return 0;
+    if (!(sums = load(path, &n))) { say("The zip has no SHA256SUMS.txt: not an AmiPi603 release.", NULL); return 0; }
+    at = (const char *)sums;
+    while ((line = next_sum(&at, (const char *)sums + n, want, name, sizeof name)) > 0) {
+        size_t m = 0;
+        uint8_t *file;
+        path[0] = 0;
+        file = load(add(add(add(path, sizeof path, dir), sizeof path, "/"), sizeof path, name), &m);
+        if (file) sha_of(file, m, got);
+        IExec->FreeVec(IExec, file);
+        if (!file || !mem_eq(want, got, 64)) { line = -1; say("Damaged or missing in the zip: ", name); break; }
+        files++;
+    }
+    IExec->FreeVec(IExec, sums);
+    if (line < 0 || !files) { say("The zip is not usable. Nothing changed.", NULL); return 0; }
+    say("The zip is whole (its own SHA-256 list) and unpacked.", NULL);
+    return 1;
+}
+
+/* The release in a zip on a disk instead of GitHub's newest, and the installed versions. 0: not usable. */
+static int prepare_file(const char *path, int32 pal, int32 ntsc)
+{
+    static char zip_mode[5];
+    char req_name[128];
+    uint8_t *req;
+    size_t n = 0;
+    ready = 0;
+    local[0] = 0;
+    installed();
+    for (int i = 0; i < PROGRAMS; i++) there[i][0] = 0;
+    if (!parse_file_name(path, &rel, zip_mode)) {
+        say("Not a release zip (AmiPi603-<version>-pal.zip or -ntsc.zip): ", path);
+        return 0;
+    }
+    if (str_len(path) >= sizeof local || find(path, path + str_len(path), "\"") || find(path, path + str_len(path), "*")) {
+        say("The path of the zip is too long or has a \" or * in it.", NULL);
+        return 0;
+    }
+    if (!exists(path)) { say("Cannot find ", path); return 0; }
+    if (!mode && !(mode = video_standard(pal, ntsc))) return 0;
+    if (!mem_eq(zip_mode, mode, str_len(mode) + 1)) {
+        say("This zip is for the other video standard; this Amiga needs the one for ", mode);
+        return 0;
+    }
+    add(local, sizeof local, path);
+    if (!unpack_local()) { local[0] = 0; return 0; }
+    req = load(add(release_dir(req_name, sizeof req_name), sizeof req_name, "/AmiPi603.req"), &n);
+    if (req) take_programs(req, n);
+    IExec->FreeVec(IExec, req);
+    return ready = 1;
 }
 
 /* Network, the newest release (or the one named by tag) and the installed versions. 0: no usable release. */
@@ -970,6 +1195,7 @@ static int prepare(const char *tag, int32 pal, int32 ntsc)
     uint8_t *json;
     size_t n;
     ready = 0;
+    local[0] = 0;
     installed();
     if (!mode && !(mode = video_standard(pal, ntsc))) return 0;
     if (!tls && !net_open()) return 0;
@@ -986,17 +1212,7 @@ static int prepare(const char *tag, int32 pal, int32 ntsc)
         uint8_t *req = fetch(rel.req_url, &n, "application/octet-stream");
         if (req) {
             sha_of(req, n, hex);
-            if (mem_eq(hex, rel.req_digest, 64)) {
-                static char names[PROGRAMS][32], versions[PROGRAMS][16], paths[PROGRAMS][64];
-                const int count = parse_programs((const char *)req, n, names, versions, paths);
-                if (count) {            /* the release's list replaces the one known so far */
-                    mem_copy(program_name, names, sizeof names);
-                    mem_copy(program_path, paths, sizeof paths);
-                    mem_copy(there, versions, sizeof versions);
-                    program_count = count;
-                    installed();
-                }
-            }
+            if (mem_eq(hex, rel.req_digest, 64)) take_programs(req, n);
             IExec->FreeVec(IExec, req);
         }
     }
@@ -1004,16 +1220,12 @@ static int prepare(const char *tag, int32 pal, int32 ntsc)
     return ready;
 }
 
-/* Download, check and unpack the release; then the parts asked for (programs: a mask of the ones to install).
-   1 if all that was asked worked. */
-static int perform(int fw, int drv, unsigned programs)
+/* The zip from GitHub, checked against the SHA-256 the API gives for it, and unpacked */
+static int download(void)
 {
-    int app = programs != 0;
-    struct needs needs = { 0, 0, 0 };
-    int parted = 0;
-    char dir[96] = WORK "/", zipname[160] = WORK "/", hex[65];
-    uint8_t *zip;
+    char zipname[160] = WORK "/", hex[65];
     size_t n;
+    uint8_t *zip;
     int ok;
     say("Downloading ", rel.zip);
     zip = fetch(rel.url, &n, "application/octet-stream");
@@ -1025,17 +1237,26 @@ static int perform(int fw, int drv, unsigned programs)
         return 0;
     }
     IDOS->CreateDir(IDOS, WORK);
-    add(zipname, sizeof zipname, rel.zip);
-    ok = save(zipname, zip, n);
+    ok = save(add(zipname, sizeof zipname, rel.zip), zip, n);
     IExec->FreeVec(IExec, zip);
-    if (ok) {
-        char cmd[240] = "xadUnFile ";
-        add(add(add(cmd, sizeof cmd, zipname), sizeof cmd, " " WORK "/"), sizeof cmd, " OVERWRITE QUIET");
-        ok = shell(cmd) == 0;
-    }
-    add(add(add(add(dir, sizeof dir, "AmiPi603-"), sizeof dir, rel.version), sizeof dir, "-"), sizeof dir, mode);
-    if (!ok || !exists(dir)) { say("Cannot unpack the release.", NULL); return 0; }
+    if (!ok) { say("Cannot write ", zipname); return 0; }
+    if (!unpack(zipname)) return 0;
     say("Release checked (SHA-256) and unpacked.", NULL);
+    return 1;
+}
+
+/* Get and check the release; then the parts asked for (programs: a mask of the ones to install).
+   1 if all that was asked worked. */
+static int perform(int fw, int drv, unsigned programs)
+{
+    int app = programs != 0;
+    struct needs needs = { 0, 0, 0 };
+    int parted = 0;
+    char dir[96];
+    int ok = 1;
+    if (local[0]) { if (!unpack_local()) return 0; }        /* again: a program left out before is gone from the copy */
+    else if (!download()) return 0;
+    release_dir(dir, sizeof dir);
     {
         char name[128] = "";
         size_t length = 0;
@@ -1065,7 +1286,8 @@ static int perform(int fw, int drv, unsigned programs)
         if (!update_firmware(dir, rel.tag)) { say("The firmware was not updated; the old files are in place.", NULL); ok = 0; }
     }
     if ((fw || drv) && ok) {
-        IDOS->SetVar(IDOS, "AmiPi603/Pending", rel.tag, -1, GVF_GLOBAL_ONLY | GVF_SAVE_VAR);
+        if (!local[0])      /* counted on GitHub only when it came from there */
+            IDOS->SetVar(IDOS, "AmiPi603/Pending", rel.tag, -1, GVF_GLOBAL_ONLY | GVF_SAVE_VAR);
         say("Done. Switch the Amiga off and on to use the new version.", NULL);
     } else if (app && ok) say("Done. The programs are new from their next start; no restart is needed.", NULL);
     else if (fw || drv || app) say("The update did not complete. Nothing half written was left in use.", NULL);
@@ -1074,11 +1296,11 @@ static int perform(int fw, int drv, unsigned programs)
 
 /* ---- the window */
 
-enum { LOG_LINES = 6, LOG_CHARS = 80, HEAD = 3, BUTTONS = 5, B_FIRMWARE = 1, B_DRIVERS, B_APPS, B_ALL, B_QUIT, B_CHECK = 10 };
+enum { LOG_LINES = 6, LOG_CHARS = 80, HEAD = 3, BUTTONS = 5, B_FIRMWARE = 1, B_DRIVERS, B_APPS, B_ALL, B_QUIT, B_FROM, B_CHECK = 10 };
 static struct Window *win;
 static struct Gadget *check[PROGRAMS];
 static char log_text[LOG_LINES][LOG_CHARS + 1];
-static int text_left, text_top, line_h, table_top, log_top, text_w, col_name, col_have, col_there;
+static int text_left, text_top, line_h, table_top, log_top, text_w, head_w, col_name, col_have, col_there;
 
 /* One line of text in its own cleared box */
 static void put(int x, int y, int w, const char *s)
@@ -1095,16 +1317,16 @@ static void put(int x, int y, int w, const char *s)
 
 static void draw(void)
 {
-    char line[HEAD][LOG_CHARS + 1] = { "Newest release: ", "Installed firmware: ", "Installed drivers: " };
+    char line[HEAD][LOG_CHARS + 1] = { "Release: ", "Installed firmware: ", "Installed drivers: " };
     const int right = text_left + text_w;
     if (ready) add(add(add(add(line[0], sizeof line[0], rel.tag), sizeof line[0], " ("), sizeof line[0], mode), sizeof line[0], ")");
     else add(line[0], sizeof line[0], "not known yet");
     add(line[1], sizeof line[1], firmware);
     add(line[2], sizeof line[2], drivers);
-    for (int i = 0; i < HEAD; i++) put(text_left, text_top + i * line_h, text_w, line[i]);
+    for (int i = 0; i < HEAD; i++) put(text_left, text_top + i * line_h, head_w, line[i]);
     put(col_name, table_top, col_have - col_name, "Program");
     put(col_have, table_top, col_there - col_have, "Installed");
-    put(col_there, table_top, right - col_there, "On GitHub");
+    put(col_there, table_top, right - col_there, local[0] ? "In the file" : "On GitHub");
     for (int i = 0; i < PROGRAMS; i++) {
         const int y = table_top + (i + 1) * line_h;
         if (i >= program_count) { put(col_name, y, right - col_name, ""); continue; }
@@ -1153,9 +1375,33 @@ static void busy(int on)
     IIntuition->SetWindowPointerA(IIntuition, win, tags);
 }
 
+/* The file requester for a release zip; 0: cancelled */
+static int choose(char *path, size_t max)
+{
+    struct Library *asl = IExec->OpenLibrary(IExec, "asl.library", 50);
+    struct AslIFace *IAsl = asl ? (struct AslIFace *)IExec->GetInterface(IExec, asl, "main", 1, NULL) : NULL;
+    struct TagItem tags[] = { { ASLFR_Window, (uint32)win }, { ASLFR_SleepWindow, TRUE },
+                              { ASLFR_TitleText, (uint32)"The release zip: AmiPi603-<version>-pal.zip or -ntsc.zip" },
+                              { ASLFR_InitialPattern, (uint32)"#?.zip" }, { ASLFR_DoPatterns, TRUE }, { ASLFR_RejectIcons, TRUE },
+                              { TAG_DONE, 0 } };
+    struct FileRequester *fr = IAsl ? IAsl->AllocAslRequest(IAsl, ASL_FileRequest, tags) : NULL;
+    int ok = 0;
+    path[0] = 0;
+    if (!fr) say("Cannot open the file requester.", NULL);
+    else if (IAsl->AslRequest(IAsl, fr, NULL) && fr->fr_File[0]) {
+        add(path, max, fr->fr_Drawer);
+        ok = str_len(fr->fr_Drawer) < max && IDOS->AddPart(IDOS, path, fr->fr_File, max);
+        if (!ok) say("The path of the zip is too long.", NULL);
+    }
+    if (fr) IAsl->FreeAslRequest(IAsl, fr);
+    if (IAsl) IExec->DropInterface(IExec, (struct Interface *)IAsl);
+    IExec->CloseLibrary(IExec, asl);
+    return ok;
+}
+
 static int gui(void)
 {
-    static const char *const labels[BUTTONS] = { "Update firmware", "Update drivers", "Update ticked", "Update all", "Quit" };
+    static const char *const labels[BUTTONS] = { "Update firmware", "Update drivers", "Update ticked", "Update all...", "Quit" };
     struct Screen *scr = IIntuition->LockPubScreen(IIntuition, NULL);
     struct Gadget *list = NULL, *g;
     struct NewGadget ng = { 0 };
@@ -1169,6 +1415,7 @@ static int gui(void)
     bh = scr->RastPort.TxHeight + 10;
     text_w = BUTTONS * bw + (BUTTONS - 1) * 8;
     if (text_w < 64 * scr->RastPort.TxWidth) text_w = 64 * scr->RastPort.TxWidth;
+    head_w = text_w - bw - 8;           /* the button "From file..." stands beside the first lines */
     text_left = scr->WBorLeft + 10;
     text_top = scr->WBorTop + scr->RastPort.TxHeight + 1 + 8;
     table_top = text_top + HEAD * line_h + 8;
@@ -1188,6 +1435,14 @@ static int gui(void)
         ng.ng_LeftEdge = text_left + i * (ng.ng_Width + 8);
         ng.ng_GadgetText = (STRPTR)labels[i];
         ng.ng_GadgetID = i + 1;
+        g = IGadTools->CreateGadgetA(IGadTools, BUTTON_KIND, g, &ng, none);
+    }
+    if (g) {
+        ng.ng_LeftEdge = text_left + text_w - bw;
+        ng.ng_TopEdge = text_top;
+        ng.ng_Width = bw;
+        ng.ng_GadgetText = (STRPTR)"From file...";
+        ng.ng_GadgetID = B_FROM;
         g = IGadTools->CreateGadgetA(IGadTools, BUTTON_KIND, g, &ng, none);
     }
     ng.ng_GadgetText = NULL;
@@ -1231,12 +1486,22 @@ static int gui(void)
                     IGadTools->GT_BeginRefresh(IGadTools, win);
                     draw();
                     IGadTools->GT_EndRefresh(IGadTools, win, TRUE);
+                } else if (id == B_FROM) {
+                    char path[sizeof local];
+                    if (!choose(path, sizeof path)) continue;
+                    busy(1);
+                    if (prepare_file(path, 0, 0)) say("Ready. Tick the programs you want and choose what to update.", NULL);
+                    mark();
+                    busy(0);
+                    draw();
                 } else if (id == B_APPS && !ticked()) say("No program is ticked.", NULL);
                 else if (id && id < B_CHECK) {
                     busy(1);
-                    if (ready || prepare(NULL, 0, 0))
-                        perform(id == B_FIRMWARE || id == B_ALL, id == B_DRIVERS || id == B_ALL,
-                                id == B_ALL ? ALL_PROGRAMS : id == B_APPS ? ticked() : 0);
+                    if (ready || prepare(NULL, 0, 0)) {
+                        const int all = id == B_ALL ? ask_firmware() : 0;
+                        if (id != B_ALL || all)
+                            perform(id == B_FIRMWARE || all == 2, id == B_DRIVERS || all, all ? ALL_PROGRAMS : id == B_APPS ? ticked() : 0);
+                    }
                     installed();
                     mark();
                     busy(0);
@@ -1257,7 +1522,7 @@ static int gui(void)
 
 int32 _start(STRPTR args, int32 length, struct ExecBase *sys)
 {
-    enum { A_FIRMWARE, A_DRIVERS, A_ALL, A_CHECK, A_PAL, A_NTSC, A_TAG, A_DOWNLOAD, A_APPS, A_FORCE, A_PROGRAM, A_COUNT };
+    enum { A_FIRMWARE, A_DRIVERS, A_ALL, A_CHECK, A_PAL, A_NTSC, A_TAG, A_DOWNLOAD, A_APPS, A_FORCE, A_PROGRAM, A_FILE, A_COUNT };
     struct Process *me;
     struct WBStartup *wb = NULL;
     struct Library *dos, *intuition, *gadtools, *graphics;
@@ -1279,20 +1544,21 @@ int32 _start(STRPTR args, int32 length, struct ExecBase *sys)
         nil = IDOS->Open(IDOS, "NIL:", MODE_NEWFILE);
         if (!wb) {
             out = IDOS->Output(IDOS);
-            rd = IDOS->ReadArgs(IDOS, "FIRMWARE/S,DRIVERS/S,ALL/S,CHECK/S,PAL/S,NTSC/S,TAG/K,DOWNLOAD/S,APPS/S,FORCE/S,PROGRAM/K", arg, NULL);
+            rd = IDOS->ReadArgs(IDOS, "FIRMWARE/S,DRIVERS/S,ALL/S,CHECK/S,PAL/S,NTSC/S,TAG/K,DOWNLOAD/S,APPS/S,FORCE/S,PROGRAM/K,FILE/K", arg, NULL);
             if (!rd) IDOS->PrintFault(IDOS, IDOS->IoErr(IDOS), "AmiPi603Update");
         }
         force = arg[A_FORCE] != 0;
-        if (wb || (rd && !arg[A_FIRMWARE] && !arg[A_DRIVERS] && !arg[A_APPS] && !arg[A_ALL] && !arg[A_CHECK] && !arg[A_DOWNLOAD] && !arg[A_TAG] && !arg[A_PROGRAM])) {
+        if (wb || (rd && !arg[A_FIRMWARE] && !arg[A_DRIVERS] && !arg[A_APPS] && !arg[A_ALL] && !arg[A_CHECK] && !arg[A_DOWNLOAD] && !arg[A_TAG] && !arg[A_PROGRAM] && !arg[A_FILE])) {
             out = 0;
             rc = gui() ? 0 : 10;
         } else if (rd) {            /* from a Shell with a job named: no window */
             rc = 10;
-            if (prepare((const char *)arg[A_TAG], arg[A_PAL], arg[A_NTSC])) {
+            if (arg[A_FILE] ? prepare_file((const char *)arg[A_FILE], arg[A_PAL], arg[A_NTSC])
+                            : prepare((const char *)arg[A_TAG], arg[A_PAL], arg[A_NTSC])) {
                 const int fw = arg[A_FIRMWARE] || arg[A_ALL], drv = arg[A_DRIVERS] || arg[A_ALL];
                 unsigned programs = arg[A_APPS] || arg[A_ALL] ? ALL_PROGRAMS : 0;
                 int known = !arg[A_PROGRAM];
-                char text[160] = "Newest release: ";
+                char text[160] = "Release: ";
                 for (int i = 0; i < program_count && arg[A_PROGRAM]; i++) {      /* PROGRAM=PiWiFi: that one only */
                     const char *a = (const char *)arg[A_PROGRAM], *b = program_name[i];
                     while (*a && (*a | 32) == (*b | 32)) { a++; b++; }
@@ -1304,7 +1570,7 @@ int32 _start(STRPTR args, int32 length, struct ExecBase *sys)
                 for (int i = 0; i < program_count; i++) {
                     text[0] = 0;
                     add(add(add(add(text, sizeof text, program_name[i]), sizeof text, ": installed "), sizeof text,
-                        have[i][0] ? have[i] : exists(program_path[i]) ? "no version" : "not installed"), sizeof text, ", on GitHub ");
+                        have[i][0] ? have[i] : exists(program_path[i]) ? "no version" : "not installed"), sizeof text, local[0] ? ", in the file " : ", on GitHub ");
                     say(text, there[i][0] ? there[i] : "-");
                 }
                 if (!known) say("No such program: ", (const char *)arg[A_PROGRAM]);

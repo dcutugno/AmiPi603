@@ -110,9 +110,12 @@ class CardTests(unittest.TestCase):
             if with_usb:
                 (artifacts / m.USB_DRIVER).write_bytes(b'synthetic USB native device')
                 (artifacts / 'SoftComposite').write_bytes(b'synthetic SoftComposite')   # release sets from 0.2.7
-                (artifacts / 'PiWiFi').write_bytes(b'synthetic PiWiFi')                 # release sets from 0.3.1
+                (artifacts / 'PiNet').write_bytes(b'synthetic PiNet')                 # release sets from 0.3.1
                 (artifacts / 'Install-Amelinium').write_bytes(b'; synthetic script\n')
                 (artifacts / 'Install-Amelinium.info').write_bytes(b'\xe3\x10' + bytes(76))
+                (artifacts / 'minigl.library').write_bytes(b'synthetic GL library')       # release sets from 0.4.1
+                (artifacts / 'GLLib').write_bytes(b'synthetic GLLib')
+                (artifacts / m.GL_ARCHIVE).write_bytes(b'\x1f\x8b\x08synthetic archive')
             (artifacts / 'minirom.bin').write_bytes(b'\x11\x11synthetic minirom')
             if pi5:
                 (artifacts / m.PI5_KERNEL).write_bytes(b'synthetic Pi 5 kernel')
@@ -184,6 +187,11 @@ class CardTests(unittest.TestCase):
                 rom = bytes(512 * 1024) + (artifacts / 'minirom.bin').read_bytes()
                 rom += b'\xff' * (1024 * 1024 - len(rom))
                 self.assertEqual(initramfs[:1024 * 1024], rom)
+                if with_usb:    # the archive of the GL host follows the ROM and the Wi-Fi files, on a 4096-byte boundary
+                    archive = (artifacts / m.GL_ARCHIVE).read_bytes()
+                    self.assertTrue(initramfs.endswith(archive))
+                    initramfs = initramfs[:-len(archive)]
+                    self.assertEqual(len(initramfs) % 4096, 0)
                 self.assertEqual(m.wifi_container.parse(initramfs), {n: fixtures[n] for n in m.wifi_container.NAMES})
                 self.assertIn(b'initramfs rom-bppc.bin', fat.readbytes('config.txt'))
                 config = fat.readbytes('config.txt')
@@ -263,11 +271,13 @@ class CardTests(unittest.TestCase):
             if with_usb:
                 expected_files += [('Kickstart/' + m.USB_DRIVER, b'synthetic USB native device'),
                                    ('Libs/Picasso96/SoftComposite', b'synthetic SoftComposite'),
-                                   ('Utilities/PiWiFi', b'synthetic PiWiFi'),
+                                   ('Utilities/PiNet', b'synthetic PiNet'),
                                    ('Utilities/Install-Amelinium', b'; synthetic script\n'),
-                                   ('S/Network-Startup', b'AddNetInterface QUIET x\n\n' + m.PIWIFI_WATCH.encode())]
+                                   ('Libs/AmiPi603/minigl.library', b'synthetic GL library'), ('C/GLLib', b'synthetic GLLib'),
+                                   ('S/Network-Startup', b'AddNetInterface QUIET x\n\n' + m.PINET_WATCH.encode())]
                 if not with_updates:
-                    expected_files += [('S/User-Startup', b'installed User-Startup\n\n' + m.SOFTCOMPOSITE_BLOCK.encode())]
+                    expected_files += [('S/User-Startup', b'installed User-Startup\n\n' + m.SOFTCOMPOSITE_BLOCK.encode()
+                                        + b'\n' + m.GL_BLOCK.encode())]
             if with_updates:
                 expected_files += [('Libs/version.library', b'$VER: version.library 53.21 (fixture)\0'),
                                    ('S/Startup-Sequence', b'classic startup\n' + m.FIRST_BOOT_SCREEN.encode() + b'IPrefs\n'),

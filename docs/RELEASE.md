@@ -1,5 +1,35 @@
 # Release notes
 
+## 0.4.1 — 1584 MiB of memory and a new 3D driver; the clock from the network (preview)
+
+- **New: 1584 MiB of memory for AmigaOS** (512 MiB before) on the Raspberry Pi 5, Compute Module 5, Raspberry Pi 4 and Compute Module 4 with 2 GB or more, without Zorro cards. The firmware gives the PowerPC 960 MiB of board memory and 624 MiB more, and sets the kernel's memory ranges to match while the kernel sits in memory at start; no file on the card is changed. `Avail` shows 1,661,976,544 bytes installed. `AmiPi603.img` holds two kernels: on a Pi 4 with 1 GB the second one starts, with 512 MiB and without the new 3D driver. Boards with 4 or 8 GB get the same 1584 MiB.
+- **New: a 3D driver over Mesa,** on the same boards. Programs that draw with MiniGL (OpenGL 1.x) now reach the Pi's GPU through Mesa's own V3D driver, which the firmware runs on the ARM beside the PowerPC; the picture goes straight to the screen. On a Compute Module 5, Quake II (timedemo, same start of the system): 156.3 / 152.1 / 141.5 frames per second at 640x480 / 800x600 / 1024x768, against 29.8 / 26.1 / 21.8 through MiniGL over Warp3D. Quake III Arena (the port of 2006, demo `four`, 640x480): 124.2 frames per second. On a Compute Module 4: Quake II 63.6 at 1024x768, Quake III Arena 46.8 at 640x480.
+- **How it is installed.** The driver is a `minigl.library` of its own in `Libs/AmiPi603/`, beside the system's MiniGL, which stays where it is. `C:GLLib` loads it from `S:User-Startup` where the firmware has the GL host and does nothing where it has not (a Pi 4 with 1 GB, an older firmware). A file `S:AmiPi603GL.off` switches it off from the next start on. Mesa, its server and the libraries they need are one archive behind the ROM in `rom-bppc.bin` (about 8 MB more on the boot partition); their versions and licences are in `AmiPi603-gl-LICENSES.txt`.
+- **Limits of the 3D driver:** MiniGL programs only: programs that call Warp3D themselves keep the Warp3D driver and its speed. One OpenGL program at a time. A program stopped by force leaves its screen and context behind until the next start of the system. Windows are drawn past Intuition: another window in front does not cover the picture's place correctly on a 32-bit Workbench (16-bit was tried). Functions MiniGL has and this library lacks: colour tables, NURBS, `SetDisplayMode`, render targets and locks of the back buffer.
+- **The clock from the network.** PiWiFi is now **PiNet** (1.2): it sets the clock from a time server as soon as the network is there and every six hours after that (the time server of the Time preferences first, then `pool.ntp.org`; choose your zone in `Prefs/Timezone`, a change corrects the clock at once), and shows the address, netmask, gateway and name server a link got from DHCP. Updating renames the program, its icon and its line in `S:Network-Startup`.
+- **New programs: PiBench and GuestBench,** timings of memory, address translation, allocation, task switches, integer and floating point work and calls of 68k code, from Workbench and from a Shell. **Install-Amelinium 1.1** puts the browser's icon on the desktop.
+- **Fixed:** the firmware mapped its view of all memory far past the end of the board's memory; in long runs on a Compute Module 5 a read could come back as zeros. The view now ends where the memory ends.
+- **AmiPi603Update 1.4** writes the archive of the 3D driver when it updates the firmware. It also installs a release zip from a disk, a USB drive for example, without a network: the button "From file...", or `FILE` from a Shell ([steps](INSTALL.md)). "Update all..." asks whether to update the firmware too; before, it always did. Fixed: it could refuse a firmware file that was written correctly ("does not read back").
+- **Tested** on an Amiga 1200 (PAL build) with a Compute Module 5 (2 GB) started over the network, with the kernel and the archive built from this source: 1584 MiB, the five tests of the 3D driver, Warp3D's own test beside it (1536 of 1536), Quake II, Quake III Arena, the library loaded from `S:User-Startup` after a cold start.
+
+### Updating from 0.4.0
+
+The 3D driver needs the new updater, so the order matters:
+
+1. Start AmiPi603Update, tick **AmiPi603Update** and press *Update ticked*. Then quit it.
+2. Start it again (it is 1.4 now), press *Update all...* and choose *Firmware too*.
+3. Switch the Amiga off and on.
+
+If GitHub cannot be reached because of a certificate error, the Amiga's date is wrong: set it in the Time preferences first.
+
+### Limits and known problems
+
+- The new 3D driver serves MiniGL programs. Programs that call Warp3D themselves keep the Warp3D driver and its speed.
+- One 3D program at a time. A 3D program that was stopped by force leaves its screen open until the next start.
+- A rare crash of AmigaOS after 3D use: seen three times in one evening on a Compute Module 4, not seen again in later test runs, cause not found.
+- A Raspberry Pi 4 with 1 GB keeps 512 MiB and the old 3D driver. **A Raspberry Pi 5 with 1 GB is not supported by this release: stay on 0.4.0.**
+- The larger memory and the 3D driver were not tried on a Raspberry Pi 4 or 5 board itself, on boards with 1, 4 or 8 GB, or with the NTSC build.
+
 ## 0.4.0 — USB keyboard, mouse and hubs; Compute Module 5 and eMMC (preview)
 
 - **New: USB keyboard and mouse.** A USB keyboard and a USB mouse on the Pi work as the Amiga's own keyboard and mouse: no driver in AmigaOS, from the first screen on, and the Amiga's keyboard and mouse keep working beside them. Three mouse buttons, Caps Lock, key repeat and Ctrl-Amiga-Amiga as usual.

@@ -9,7 +9,7 @@
 ;   CD <folder>
 ;   Execute Update-AmiPi603
 ; PART=DRIVERS installs only the drivers (they load at the next start), PART=APPS only the programs
-; (AmiPi603Update, PiMon, PiWiFi, wifistatus, Install-Amelinium, PiBench, GuestBench: no restart needed). Without PART: both.
+; (AmiPi603Update, PiMon, PiNet, wifistatus, Install-Amelinium, PiBench, GuestBench: no restart needed). Without PART: both.
 ; The first run copies the drivers in place to SYS:AmiPi603-backup/; later runs keep that copy. Turn the Amiga off and on afterwards.
 FailAt 21
 If NOT EXISTS amigappc-sd.device
@@ -64,16 +64,39 @@ If NOT "{PART}" EQ "DRIVERS"
     Copy PiMon {SYSTEM}Utilities/ QUIET
     Copy PiMon {SYSTEM}C/ QUIET
   EndIf
-  ; PiWiFi: the Wi-Fi networks and the TCP/IP values of the cable and of Wi-Fi. Its WATCH mode stays in the
-  ; background from S:Network-Startup and puts fixed TCP/IP values in when the link changes.
-  If EXISTS PiWiFi
-    Copy PiWiFi {SYSTEM}Utilities/ QUIET
+  ; PiNet (called PiWiFi up to 0.4.0): the Wi-Fi networks, the TCP/IP values of the cable and of Wi-Fi, and the
+  ; clock from a time server. Its WATCH mode stays in the background from S:Network-Startup: it puts fixed TCP/IP
+  ; values in when the link changes and sets the clock when the network is there.
+  If EXISTS PiNet
+    Copy PiNet {SYSTEM}Utilities/ QUIET
+    ; the old name goes: its icon moves over, the program file is removed, and its line in S/Network-Startup
+    ; starts the new program (a PiWiFi that runs now stays until the next start of the system)
+    If EXISTS {SYSTEM}Utilities/PiWiFi.info
+      If NOT EXISTS {SYSTEM}Utilities/PiNet.info
+        Copy {SYSTEM}Utilities/PiWiFi.info {SYSTEM}Utilities/PiNet.info QUIET
+      EndIf
+      Delete >NIL: {SYSTEM}Utilities/PiWiFi.info QUIET
+    EndIf
+    If EXISTS {SYSTEM}Utilities/PiWiFi
+      Delete >NIL: {SYSTEM}Utilities/PiWiFi QUIET
+    EndIf
+    ; the icon left out on the desktop: the same line with the new name (an icon that was put away stays away)
+    If EXISTS {SYSTEM}.backdrop
+      Search >NIL: {SYSTEM}.backdrop ":Utilities/PiWiFi"
+      If NOT WARN
+        Python >NIL: -c "p='{SYSTEM}.backdrop';s=open(p).read();open(p,'w').write(s.replace(':Utilities/PiWiFi',':Utilities/PiNet'))"
+      EndIf
+    EndIf
     If EXISTS {SYSTEM}S/Network-Startup
       Search >NIL: {SYSTEM}S/Network-Startup "PiWiFi WATCH"
+      If NOT WARN
+        Python >NIL: -c "p='{SYSTEM}S/Network-Startup';s=open(p).read();open(p,'w').write(s.replace('Utilities/PiWiFi WATCH','Utilities/PiNet WATCH'))"
+      EndIf
+      Search >NIL: {SYSTEM}S/Network-Startup "PiNet WATCH"
       If WARN
         Echo "" >>{SYSTEM}S/Network-Startup
-        Echo "Run >NIL: SYS:Utilities/PiWiFi WATCH" >>{SYSTEM}S/Network-Startup
-        Echo "Added PiWiFi WATCH to S/Network-Startup."
+        Echo "Run >NIL: SYS:Utilities/PiNet WATCH" >>{SYSTEM}S/Network-Startup
+        Echo "Added PiNet WATCH to S/Network-Startup."
       EndIf
     EndIf
   EndIf
@@ -144,6 +167,29 @@ If EXISTS SoftComposite
     Echo "EndIf" >>{SYSTEM}S/User-Startup
     Echo ";END AmiPi603 SoftComposite" >>{SYSTEM}S/User-Startup
     Echo "Added SoftComposite to S/User-Startup."
+  EndIf
+EndIf
+; The 3D driver over Mesa (from 0.4.1): a minigl.library that sends OpenGL to Mesa's driver on the Pi's GPU. It lies
+; beside the system's MiniGL in Libs/AmiPi603/, which stays as it is. GLLib loads it at start-up where the firmware
+; has the GL host (a Pi 5 or Compute Module 5 with the firmware of 0.4.1 or newer) and does nothing elsewhere.
+; S:AmiPi603GL.off switches it off: after the next start programs get the system's MiniGL again.
+If EXISTS minigl.library
+  If NOT EXISTS {SYSTEM}Libs/AmiPi603
+    MakeDir >NIL: {SYSTEM}Libs/AmiPi603
+  EndIf
+  Copy minigl.library {SYSTEM}Libs/AmiPi603/ QUIET
+  Copy GLLib {SYSTEM}C/ QUIET
+  Search >NIL: {SYSTEM}S/User-Startup ";BEGIN AmiPi603 GL"
+  If WARN
+    Echo "" >>{SYSTEM}S/User-Startup
+    Echo ";BEGIN AmiPi603 GL" >>{SYSTEM}S/User-Startup
+    Echo "If EXISTS LIBS:AmiPi603/minigl.library" >>{SYSTEM}S/User-Startup
+    Echo "  If NOT EXISTS S:AmiPi603GL.off" >>{SYSTEM}S/User-Startup
+    Echo "    C:GLLib >NIL: LIBS:AmiPi603/minigl.library" >>{SYSTEM}S/User-Startup
+    Echo "  EndIf" >>{SYSTEM}S/User-Startup
+    Echo "EndIf" >>{SYSTEM}S/User-Startup
+    Echo ";END AmiPi603 GL" >>{SYSTEM}S/User-Startup
+    Echo "Added the 3D driver over Mesa to S/User-Startup."
   EndIf
 EndIf
 If EXISTS amigappc-usb.device

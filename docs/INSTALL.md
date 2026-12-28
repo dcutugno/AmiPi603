@@ -23,7 +23,7 @@ The command-line builder below gives the same card and every option.
 - Your AmigaOS 4.1 Final Edition Classic ISO, including its System tree, Installation-Files, FastFileSystem, KickLayout-A1200, diskboot.config and RTG monitor/icon.
 - Optional official Hyperion Final Edition Update 1, Update 2 53.14 and Update 3 53.34 LHA archives you own. These are not included or downloaded by AmiPi603.
 - Your 512 KiB Kickstart 3.x dump. The tested board used Kickstart 3.1.
-- The unpacked release folder (`AmiPi603-0.4.0-pal` or `AmiPi603-0.4.0-ntsc` from the release zip), passed as `--artifacts`. It must directly contain `AmiPi603.img`, `minirom.bin`, `emu68.dtbo`, `AmigaPPCRTG.card`, `W3D_AmigaPPC.library`, `amigappc-sd.device`, `amigappc-net.device` and `wifistatus`. Windows "Extract All" can create a nested `AmiPi603-0.4.0-pal\AmiPi603-0.4.0-pal` folder: use the inner one. `missing release artifact: amigappc-sd.device` means `--artifacts` points to the wrong folder.
+- The unpacked release folder (`AmiPi603-0.4.1-pal` or `AmiPi603-0.4.1-ntsc` from the release zip), passed as `--artifacts`. It must directly contain `AmiPi603.img`, `minirom.bin`, `emu68.dtbo`, `AmigaPPCRTG.card`, `W3D_AmigaPPC.library`, `amigappc-sd.device`, `amigappc-net.device` and `wifistatus`. Windows "Extract All" can create a nested `AmiPi603-0.4.1-pal\AmiPi603-0.4.1-pal` folder: use the inner one. `missing release artifact: amigappc-sd.device` means `--artifacts` points to the wrong folder.
 - Internet access for the pinned official Raspberry Pi boot and Cypress Wi-Fi files (about 3.3 MB), or an offline folder prepared as below. These files are not redistributed by AmiPi603; the builder fetches them on your machine.
 
 ## Windows
@@ -32,7 +32,7 @@ Install Python 3.11 or 3.12 and open PowerShell in the extracted source director
 
 ```powershell
 py -3.12 -m pip install -r tools/mkcard/requirements.txt
-py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts "AmiPi603-0.4.0-pal" --output "AmiPi603.img" --install-mb 2048
+py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts "AmiPi603-0.4.1-pal" --output "AmiPi603.img" --install-mb 2048
 ```
 
 Use `python3` on macOS/Linux. The builder downloads each required file from its official repository (`raspberrypi/firmware`, `RPi-Distro/firmware-nonfree`) at the exact revision recorded in `tools/mkcard/firmware-pins.json` and checks its SHA-256; no branch names and no unchecked fallback are used. The pinned files are the ones the reference A1200 runs with. Allow free space for the ISO extraction and several copies of the final image.
@@ -46,7 +46,7 @@ The image builder does not open physical drives, invoke a shell or mount filesys
 Repeat `--update FILE.lha` in installation order. For example, on Windows:
 
 ```powershell
-py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts "AmiPi603-0.4.0-pal" --output "AmiPi603-updated.img" --update "AmigaOS4.1FinalEditionUpdate1.lha" --update "AmigaOS4.1FinalEditionUpdate2-53.14.lha" --update "AmigaOS4.1FinalEditionUpdate3-53.34.lha"
+py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts "AmiPi603-0.4.1-pal" --output "AmiPi603-updated.img" --update "AmigaOS4.1FinalEditionUpdate1.lha" --update "AmigaOS4.1FinalEditionUpdate2-53.14.lha" --update "AmigaOS4.1FinalEditionUpdate3-53.34.lha"
 ```
 
 Read and accept the terms accompanying your owned updates before using them. The builder applies each archive to the temporary installed volume root as a Classic Blizzard PPC installation. It never runs the supplied installer or scripts. Our drivers, monitor, network configuration, Warp3D selection and SD KickLayout/diskboot entries are applied **after all updates**. The resulting DH0 contains the installed, updated system at its root; input media and archives are unchanged. Without `--update`, the card contains the installed FE CD system without official updates.
@@ -147,10 +147,20 @@ in the release on GitHub. Programs that are newer on GitHub are ticked; change t
 |---|---|
 | Update firmware | Writes `AmiPi603.img`, `overlays/emu68.dtbo` and the minirom part of `rom-bppc.bin` to the card's boot partition. Your Kickstart, the Wi-Fi files and `config.txt` stay. The previous files are kept as `*.prev`. |
 | Update drivers | Runs the release's `Update-AmiPi603 PART=DRIVERS`: the drivers in `Kickstart/`, `Libs/` and `Devs/`. The first run keeps the old ones in `SYS:AmiPi603-backup/`. |
-| Update ticked | Installs the ticked programs (AmiPi603Update, PiMon, PiWiFi, `wifistatus`, `Install-Amelinium`, PiBench, GuestBench) and no others. No restart is needed. |
-| Update all | All programs and the drivers, then the firmware. |
+| Update ticked | Installs the ticked programs (AmiPi603Update, PiMon, PiNet, `wifistatus`, `Install-Amelinium`, PiBench, GuestBench) and no others. No restart is needed. |
+| Update all... | All programs and the drivers. It asks first whether to update the firmware too; without your yes the firmware stays as it is. |
 
 After a firmware or driver update switch the Amiga off and on.
+
+**The clock.** PiNet sets it from the network, in the time zone of AmigaOS. A new system has none set and shows the wrong
+hour: choose your zone in `Prefs/Timezone` and press **Save**. PiNet then corrects the clock within a few seconds.
+
+Without a network, or to install a release you downloaded on another computer (from AmiPi603Update 1.4 on): copy the
+release zip, `AmiPi603-<version>-pal.zip` or `AmiPi603-<version>-ntsc.zip`, as it is to a USB drive (FAT32), plug it into
+the Pi, press **From file...** and choose the zip. The table then shows the versions in the file; the buttons work as before.
+The zip keeps its name and is not unpacked by hand. The updater checks every file against the SHA-256 list inside the
+zip: that finds a damaged copy, it does not tell where the zip came from, so take it from the release page. The updater of
+0.4.0 (1.3) does not have the button: unpack `AmiPi603Update` from the zip, copy it to the USB drive too and start it from there.
 
 Firmware and drivers carry the number of the release; each program has a version of its own. Nothing has to be
 updated together. Each release carries `AmiPi603.req`, in the zip and as a small file next to it, which names the
@@ -171,11 +181,13 @@ From a Shell, without the window:
 
 ```
 AmiPi603Update CHECK              ; show the newest and the installed versions, program by program
-AmiPi603Update FIRMWARE           ; or DRIVERS, APPS (all programs), or ALL
-AmiPi603Update PROGRAM PiWiFi     ; one program only
+AmiPi603Update FIRMWARE           ; or DRIVERS, APPS (all programs), or ALL (all three, the firmware too)
+AmiPi603Update DRIVERS APPS       ; everything but the firmware
+AmiPi603Update PROGRAM PiNet      ; one program only
 AmiPi603Update APPS FORCE         ; just the programs, whatever the release says they need
 AmiPi603Update DOWNLOAD           ; fetch, check and unpack to T: only
 AmiPi603Update ALL TAG v0.2.6     ; a named release instead of the newest
+AmiPi603Update ALL FILE USB256:AmiPi603-0.4.1-pal.zip   ; the release zip on a disk, no network
 ```
 
 From a Shell the program does not ask: when the chosen part needs more, it says so and stops, unless `FORCE` is given.
@@ -189,10 +201,10 @@ A new AmiPi603 version does not need a new card or a reinstalled AmigaOS. Unpack
 1. **Firmware, on your computer.** Insert the card; your computer mounts its boot partition (`AMIPI603`). Run:
 
    ```sh
-   python3 tools/mkcard/amipi603-update-boot.py --boot <the mounted AMIPI603 partition> --artifacts AmiPi603-0.4.0-ntsc
+   python3 tools/mkcard/amipi603-update-boot.py --boot <the mounted AMIPI603 partition> --artifacts AmiPi603-0.4.1-ntsc
    ```
 
-   On Windows use the drive letter, for example `py -3.12 tools/mkcard/amipi603-update-boot.py --boot E:\ --artifacts AmiPi603-0.4.0-ntsc`.
+   On Windows use the drive letter, for example `py -3.12 tools/mkcard/amipi603-update-boot.py --boot E:\ --artifacts AmiPi603-0.4.1-ntsc`.
    It replaces the firmware, the overlay and the minirom part of `rom-bppc.bin`, keeps your Kickstart, the Wi-Fi files
    and `config.txt`, and leaves the previous files next to them as `*.prev`. Eject the card safely and put it back in the Pi.
 2. **Drivers, in AmigaOS.** Copy the artifacts folder to the Amiga (a FAT32 USB stick works with 0.2.0; with 0.1.0 use

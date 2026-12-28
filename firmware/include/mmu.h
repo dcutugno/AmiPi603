@@ -17,6 +17,7 @@ extern "C" {
 #include <stdint.h>
 
 void mmu_init();
+void mmu_view_limit(uint64_t top);    /* the cached view of all memory ends where the memory does */
 uintptr_t mmu_virt2phys(uintptr_t addr);
 void mmu_map(uintptr_t phys, uintptr_t virt, uintptr_t length, uint32_t attr_low, uint32_t attr_high);
 void mmu_print_stats(void);

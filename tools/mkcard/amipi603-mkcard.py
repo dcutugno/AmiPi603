@@ -32,8 +32,19 @@ SOFTCOMPOSITE_BLOCK = (';BEGIN AmiPi603 SoftComposite\n'
                        '  EndIf\n'
                        'EndIf\n'
                        ';END AmiPi603 SoftComposite\n')
-# S/Network-Startup: PiWiFi stays in the background and puts fixed TCP/IP values in when the link changes
-PIWIFI_WATCH = 'Run >NIL: SYS:Utilities/PiWiFi WATCH\n'
+# S/Network-Startup: PiNet stays in the background and puts fixed TCP/IP values in when the link changes
+PINET_WATCH = 'Run >NIL: SYS:Utilities/PiNet WATCH\n'
+# S/User-Startup: the 3D driver over Mesa. GLLib loads the library where the firmware has the GL host (a Pi 5 or
+# Compute Module 5) and does nothing elsewhere; the system's own MiniGL in Libs/ stays as it is.
+GL_BLOCK = (';BEGIN AmiPi603 GL\n'
+            'If EXISTS LIBS:AmiPi603/minigl.library\n'
+            '  If NOT EXISTS S:AmiPi603GL.off\n'
+            '    C:GLLib >NIL: LIBS:AmiPi603/minigl.library\n'
+            '  EndIf\n'
+            'EndIf\n'
+            ';END AmiPi603 GL\n')
+GL_ARCHIVE = 'AmiPi603-gl.tgz'    # optional release artifact: Mesa and its server for the firmware's GL host
+ROM_FILE_MAX = 16 * 1024 * 1024   # the Pi's loader takes a ROM file of 16 MiB; one of 24 MiB did not start
 DRIVERS = {
     'amigappc-sd.device': 'Kickstart/amigappc-sd.device',
     'AmigaPPCRTG.card': 'Libs/Picasso96/AmigaPPCRTG.card',
@@ -157,7 +168,7 @@ def install(system, artifacts, disc):
     # The updater, the monitor and the network tool, in release artifact sets from 0.2.6/0.2.7/0.3.1 on: in Utilities,
     # each with the user's own icon of a system tool placed by Workbench, and left out on the desktop.
     for tool, icon_of in (('AmiPi603Update', 'System/AmiUpdate/AmiUpdate.info'), ('PiMon', 'Utilities/ShowConfig.info'),
-                          ('PiWiFi', 'Prefs/Internet.info'),
+                          ('PiNet', 'Prefs/Internet.info'),
                           ('Install-Amelinium', None),        # a script with the icon that comes with it
                           ('PiBench', None)):
         if not (artifacts / tool).is_file():
@@ -176,11 +187,11 @@ def install(system, artifacts, disc):
         backdrop.write_text('\n'.join(lines) + '\n', encoding='latin-1', newline='\n')
     if (artifacts / 'GuestBench').is_file():      # PiBench from a Shell, in artifact sets that have it
         shutil.copyfile(artifacts / 'GuestBench', directory(system, 'C') / 'GuestBench')
-    if (artifacts / 'PiWiFi').is_file():
+    if (artifacts / 'PiNet').is_file():
         network = find(system, 'S/Network-Startup')
         text = network.read_text(encoding='latin-1')
-        if 'PiWiFi WATCH' not in text:
-            network.write_text(text.rstrip('\n') + '\n\n' + PIWIFI_WATCH, encoding='latin-1', newline='\n')
+        if 'PiNet WATCH' not in text:
+            network.write_text(text.rstrip('\n') + '\n\n' + PINET_WATCH, encoding='latin-1', newline='\n')
     # SoftComposite, in release artifact sets from 0.2.7 on: compositing for SDL2 windows, started from S/User-Startup
     if (artifacts / 'SoftComposite').is_file():
         shutil.copyfile(artifacts / 'SoftComposite', directory(system, 'Libs/Picasso96') / 'SoftComposite')
@@ -188,6 +199,14 @@ def install(system, artifacts, disc):
         text = user.read_text(encoding='latin-1')
         if SOFTCOMPOSITE_BLOCK.splitlines()[0] not in text:
             user.write_text(text.rstrip('\n') + '\n\n' + SOFTCOMPOSITE_BLOCK, encoding='latin-1', newline='\n')
+    # The 3D driver over Mesa, in release artifact sets from 0.4.1 on
+    if (artifacts / 'minigl.library').is_file() and (artifacts / 'GLLib').is_file():
+        shutil.copyfile(artifacts / 'minigl.library', directory(system, 'Libs/AmiPi603') / 'minigl.library')
+        shutil.copyfile(artifacts / 'GLLib', directory(system, 'C') / 'GLLib')
+        user = find(system, 'S/User-Startup')
+        text = user.read_text(encoding='latin-1')
+        if GL_BLOCK.splitlines()[0] not in text:
+            user.write_text(text.rstrip('\n') + '\n\n' + GL_BLOCK, encoding='latin-1', newline='\n')
     monitors = find(system, 'Devs/Monitors')
     shutil.copyfile(find(disc, 'Installation-Files/RTG'), monitors / 'AmigaPPCRTG')
     (monitors / 'AmigaPPCRTG.info').write_bytes(monitor_icon(find(disc, 'Installation-Files/RTG.info').read_bytes()))
@@ -231,6 +250,15 @@ def boot_tree(args, target, files):
     rom = kick + mini + b'\xff' * (512 * 1024 - len(mini))
     image = wifi_container.append(rom, {name: files[name] for name in wifi_container.NAMES})
     wifi_container.parse(image)
+    if (args.artifacts / GL_ARCHIVE).is_file():
+        # Behind the ROM and the Wi-Fi files, on a 4096-byte boundary: the Pi 5 kernel looks for it there, the
+        # Pi 4 kernel leaves it out
+        archive = (args.artifacts / GL_ARCHIVE).read_bytes()
+        if archive[:3] != b'\x1f\x8b\x08' or len(image) % 4096 or len(image) + len(archive) > ROM_FILE_MAX:
+            raise ValueError('expected a gzip archive that fits behind the ROM: ' + GL_ARCHIVE)
+        if any(image[at:at + 3] == archive[:3] for at in range(wifi_container.ROM_SIZE, len(image), 4096)):
+            raise ValueError('a Wi-Fi file looks like the start of the archive')   # the kernels find it by these bytes
+        image += archive
     (target / 'rom-bppc.bin').write_bytes(image)
     # The configuration the reference A1200 runs with; only the network and console choices vary.
     options = ['emu68']

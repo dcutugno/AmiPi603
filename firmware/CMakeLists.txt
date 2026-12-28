@@ -12,6 +12,12 @@ if(PPC_USB)
     add_compile_definitions(PPC_USB=1)
 endif()
 
+# The PowerPC engine of src/ppc runs the guest instead of the translator that came with Emu68. System mode only.
+option(PPC_ENGINE_OWN "Run the PowerPC guest on the engine of src/ppc" OFF)
+if(PPC_ENGINE_OWN)
+    add_compile_definitions(PPC_ENGINE_OWN=1)
+endif()
+
 option(PPC_V3D "Enable the Pi 4 V3D backend and console experiments in PPC_BOARD builds" OFF)
 if(PPC_V3D)
     add_compile_definitions(PPC_V3D=1)
@@ -296,6 +302,10 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
     message("-- Selected target machine: ${TARGET}")
     if(${TARGET} STREQUAL "raspi64")
         list(APPEND TARGET_FILES src/raspi/start_rpi64.c)
+        # Runs with the MMU off, before the kernel knows where it is
+        list(APPEND TARGET_FILES src/aarch64/small_board.c)
+        set_source_files_properties(src/aarch64/small_board.c
+            PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only;-fno-builtin;-mstrict-align;-fno-jump-tables;-fno-tree-loop-distribute-patterns")
         list(APPEND TARGET_FILES src/raspi/support_rpi.c)
         list(APPEND TARGET_FILES src/raspi/topaz.c)
         list(APPEND TARGET_FILES src/raspi/genet.c)
@@ -487,6 +497,7 @@ list(APPEND ARCH_FILES
     src/aarch64/mmu.c
     src/aarch64/RegisterAllocator64.c
     src/aarch64/vectors.c
+    src/aarch64/user_host.c
     src/aarch64/intc.c
 )
 
@@ -528,6 +539,12 @@ add_compile_options(
 
 if (CMAKE_COMPILER_IS_GNUCC AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 10.0)
     add_compile_options(-mno-outline-atomics)
+endif()
+
+if(PPC_ENGINE_OWN)      # in place of the translator that came with Emu68: none of its files is compiled then
+    list(REMOVE_ITEM EMU68_FILES src/PPC_Translator.cpp src/PPC_ExecutionLoop.cpp src/PPC_TranslatorContext.cpp
+        src/PPC_LoadStore.cpp src/PPC_FPU.cpp src/PPC_SystemInstructions.cpp src/PPC_Arithmetic.cpp)
+    list(APPEND EMU68_FILES src/ppc/start.cpp src/ppc/glue.cpp src/ppc/engine.c src/ppc/blocks.c src/ppc/translate.c)
 endif()
 
 add_executable(Emu68.elf

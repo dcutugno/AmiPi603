@@ -8,6 +8,8 @@
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 
+#include "user_host.h"
+#include "small_board.h"
 #include <stdarg.h>
 #include <stdint.h>
 #include "libdeflate.h"
@@ -44,6 +46,38 @@
 
 void _start();
 void _boot();
+
+/* Cortex-A72 (Raspberry Pi 4), two bits of CPUACTLR_EL1, set in EL2 before the MMU is on. The Pi's own start code
+   (armstub8) lets EL2 write that register.
+   Bit 32, no instruction prefetch: Arm's workaround for erratum 859971 (up to r0p3), an instruction prefetch into
+   memory that must not be executed can stop the core for good or spoil data.
+   Bit 55, a load does not pass a store, on core 0 of a kernel with the GL host: without it core 0 and the PPC core
+   stop for good while the host program on core 0 answers a guest that sends without a pause (GLTest, Quake III): no
+   interrupt is taken any more, in no fixed place. Found bit by bit on a CM4 r0p3: this one alone cures it, on core 0
+   alone. On the PPC core it would make the guest's writes half as fast. Arm uses the same bit against CVE-2018-3639.
+   Limit: found by trial, no erratum of Arm with this description is known to us. */
+#if USER_HOST_MB
+#define A72_CORE0 "       orr     x10, x10, #(1 << 55)\n"
+#else
+#define A72_CORE0 ""
+#endif
+#ifdef BCM2712
+#define CORTEX_A72_CONTROL(more) ""
+#else
+#define CORTEX_A72_CONTROL(more) \
+"       mrs     x10, MIDR_EL1       \n" \
+"       ubfx    x10, x10, #4, #12   \n" \
+"       cmp     x10, #0xd08         \n" \
+"       b.ne    859f                \n" \
+"       mrs     x10, S3_1_C15_C2_0  \n" \
+"       orr     x10, x10, #(1 << 32)\n" \
+more \
+"       msr     S3_1_C15_C2_0, x10  \n" \
+"       isb     sy                  \n" \
+"       mov     x10, #1             \n" /* EL1 may read it back for the log */ \
+"       msr     ACTLR_EL2, x10      \n" \
+"859:                               \n"
+#endif
 
 __asm__("   .section .startup           \n"
 "       .globl _start               \n"
@@ -92,6 +126,18 @@ __asm__("   .section .startup           \n"
 "       orr     x10, x10, #(1 << 25) | (1 << 24)\n"
 "       msr     SCTLR_EL1, x10      \n"
 "       isb     sy                  \n"
+#endif
+#if SMALL_KERNEL
+"       adrp    x9, _boot           \n" /* A Pi too small for this kernel: go on in the second one of the file, */
+"       add     x9, x9, :lo12:_boot \n" /* see small_board.c. The stack grows down from the image, as below. */
+"       mov     sp, x9              \n"
+"       str     x0, [sp, #-16]!     \n"
+"       bl      small_board_kernel  \n"
+"       mov     x9, x0              \n"
+"       ldr     x0, [sp], #16       \n"
+"       cbz     x9, 1f              \n"
+"       br      x9                  \n"
+"1:                                 \n"
 #endif
 /*
     At this point we have correct endianess and the code is executing, but we do not really know where
@@ -219,6 +265,7 @@ __asm__("   .section .startup           \n"
 "       msr     MDCR_EL2, x10       \n"
 "       mov     x10, #3             \n" /* Enable CNTL access from EL1 and EL0 */
 "       msr     CNTHCTL_EL2, x10    \n"
+CORTEX_A72_CONTROL(A72_CORE0)
 "       mov     x10, #0x80000000    \n" /* EL1 is AArch64 */
 "       msr     HCR_EL2, x10        \n"
 "       adr     x10, continue_boot  \n" /* Fallback to continue_boot in EL1 */
@@ -355,6 +402,21 @@ static __attribute__((used)) const char bootstrapName[] = "Emu68 runtime/AArch64
 extern int __bootstrap_end;
 extern const struct BuildID g_note_build_id;
 
+/* What CORTEX_A72_CONTROL left in the control register of this core */
+static void print_cpu_control(void)
+{
+#ifndef BCM2712
+    uint64_t midr, control;
+
+    __asm__ volatile("mrs %0, MIDR_EL1" : "=r"(midr));
+    if (((midr >> 4) & 0xfff) != 0xd08)
+        return;
+    __asm__ volatile("mrs %0, S3_1_C15_C2_0" : "=r"(control));
+    kprintf("[BOOT] Cortex-A72 r%dp%d: instruction prefetch %s, load pass store %s\n", (int)((midr >> 20) & 15), (int)(midr & 15),
+            (control >> 32) & 1 ? "off" : "ON", (control >> 55) & 1 ? "off" : "ON");
+#endif
+}
+
 void print_build_id()
 {
     const uint8_t *build_id_data = &g_note_build_id.bid_Data[g_note_build_id.bid_NameLen];
@@ -451,6 +513,7 @@ __asm__(
 "       msr     MDCR_EL2, x10       \n"
 "       mov     x10, #3             \n"
 "       msr     CNTHCTL_EL2, x10    \n"
+CORTEX_A72_CONTROL("")
 "       mov     x10, #0x80000000    \n"
 "       msr     HCR_EL2, x10        \n"
 "       adr     x10, _sec_el1_entry \n"
@@ -507,6 +570,7 @@ __asm__(
 "       msr     MDCR_EL2, x10       \n"
 "       mov     x10, #3             \n" /* Enable CNTL access from EL1 and EL0 */
 "       msr     CNTHCTL_EL2, x10    \n"
+CORTEX_A72_CONTROL("")
 "       mov     x10, #0x80000000    \n" /* EL1 is AArch64 */
 "       msr     HCR_EL2, x10        \n"
 "       ldr     x10, =_sec_continue_boot  \n" /* Fallback to continue_boot in EL1 */
@@ -571,6 +635,7 @@ void secondary_boot(void)
     __asm__ volatile("msr PMCNTENSET_EL0, %0; isb"::"r"(tmp));
 
     kprintf("[BOOT] Started CPU%d\n", cpu_id);
+    print_cpu_control();
     
     if (cpu_id == 1)
     {
@@ -1034,6 +1099,15 @@ void boot(void *dtree)
     /* Initialize memory management for libdeflate */
     libdeflate_set_memory_allocator(my_malloc, my_free);
 
+#if PPC_BOARD && BPPC_RAM_EXPERIMENT && !defined(BCM2712)
+    /* The loader left the device tree where the larger board memory will be (the parsed tree points into it):
+       parse a copy in the emulator's own memory */
+    {
+        const uint32_t bytes = BE32(((uint32_t *)dtree)[1]);
+        void *copy = tlsf_malloc(tlsf, bytes);
+        if (copy) dtree = (__typeof__(dtree))memcpy(copy, (void *)dtree, bytes);
+    }
+#endif
     /* Parse device tree */
     dt_parse((void*)dtree);
 
@@ -1061,12 +1135,44 @@ void boot(void *dtree)
             if (image_end > image_start && image_end - image_start <= 128u * 1024u * 1024u)
             {
                 initramfs_size = image_end - image_start;
+#if PPC_BOARD
+                /* An archive for the user host may follow the board's ROM and its radio payload. A kernel without
+                   the host (the Pi 4's, on a card made for both) leaves it out: the ROM ends where it starts. */
+                uintptr_t archive_at = 0;
+                for (uintptr_t at = WIFI_ROM_SIZE; !archive_at && at + 1024 < initramfs_size && at <= (8u << 20); at += 4096)
+                {
+#if USER_HOST
+                    if (user_host_is_program((void *)(0xffffff9000000000 + image_start + at), initramfs_size - at))
+#else
+                    const uint8_t *e = (const uint8_t *)(0xffffff9000000000 + image_start + at);
+                    if (e[0] == 0x1f && e[1] == 0x8b && e[2] == 0x08)       /* gzip, deflate */
+#endif
+                        archive_at = at;
+                }
+                const uintptr_t archive_size = archive_at ? initramfs_size - archive_at : 0;
+                if (archive_at)
+                    initramfs_size = archive_at;
+                (void)archive_size;
+#endif
+#if USER_HOST && !PPC_BOARD
+                /* Limit: a trial. The program's archive is larger than the firmware's heap, so it stays where the
+                   loader put it; nothing in this variant writes there before the program runs. */
+                initramfs_loc = (void*)(0xffffff9000000000 + image_start);
+#else
                 /* Keep appended payloads aligned in the retained safe allocation. */
                 initramfs_loc = tlsf_malloc_aligned(tlsf, initramfs_size, 4096);
+#endif
                 if (initramfs_loc)
                     memcpy(initramfs_loc, (void*)(0xffffff9000000000 + image_start), initramfs_size);
                 else
                     initramfs_size = 0;
+#if USER_HOST && PPC_BOARD
+                /* The archive stays where the loader put it until it is unpacked (before BPPCInit(), which clears the
+                   memory of the PPC), clear of where it and the program go. */
+                kprintf("[USER] payload at %p, %d bytes of ROM, archive of %d bytes\n", (void *)image_start, (int)initramfs_size, (int)archive_size);
+                if (archive_size && (image_end <= USER_HOST_AT || image_start + archive_at >= USER_HOST_END))
+                    user_host_keep((void *)(0xffffff9000000000 + image_start + archive_at), archive_size);
+#endif
             }
         }
     }
@@ -1101,10 +1207,12 @@ void boot(void *dtree)
                 for (int i = 0; i < ac; i++) ba = (ba << 32) | BE32(old_r[b * entry_words + i]);
                 for (int i = 0; i < sc; i++) bs = (bs << 32) | BE32(old_r[b * entry_words + ac + i]);
                 if (ba + bs > max_pa) max_pa = ba + bs;
+                kprintf("[BOOT] Pi memory as given: %p, %p bytes\n", (void *)ba, (void *)bs);
 #if PPC_BOARD
                 if (pi5_board_fits(ba, bs, BPPC_RAM_SIZE)) board_fits = 1;
 #endif
             }
+            mmu_view_limit(max_pa);
 
 #if PPC_BOARD
             if (globals.blizzard_ppc && (!board_fits || !globals.ppc_enable ||
@@ -1315,6 +1423,7 @@ void boot(void *dtree)
     kprintf("[BOOT] Boot address is %p\n", _start);
 
     print_build_id();
+    print_cpu_control();
 
     kprintf("[BOOT] ARM stack top at %p\n", &_boot);
     kprintf("[BOOT] Bootstrap ends at %p\n", &__bootstrap_end);
@@ -1351,8 +1460,20 @@ void boot(void *dtree)
             range += block_size / 4;
         }
 
+#if BPPC_LOW_HOST
+        /* Experiment: the emulator stays in the first block, under the areas mmu_init() took from its end */
+        block_top = 0;
+        top_of_ram = sys_memory[0].mb_Base + sys_memory[0].mb_Size;
+#endif
         intptr_t kernel_new_loc = top_of_ram - (KERNEL_RSRVD_PAGES << 21);
         intptr_t kernel_old_loc = mmu_virt2phys((intptr_t)_boot) & 0x7fffe00000;
+#if BPPC_LOW_HOST
+        /* the copy must not land on the image it is made from */
+        if (kernel_new_loc < kernel_old_loc + (intptr_t)(KERNEL_RSRVD_PAGES << 21)) {
+            kprintf("[BOOT] No room for the emulator in the first memory block\n");
+            while (1) __asm__ volatile("wfe");
+        }
+#endif
 
         sys_memory[block_top].mb_Size -= (KERNEL_RSRVD_PAGES << 21);
 
@@ -1425,6 +1546,14 @@ void boot(void *dtree)
             }
             mmu_map(PI5_BPPC_BASE, PI5_BPPC_BASE, BPPC_RAM_SIZE,
                     MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
+#if BPPC_EXTRA_RAM
+            /* Experiment: more memory for the PPC from the rest of the first block, see BPPC_EXTRA_RAM in config.h */
+            if (!pi5_extra_fits(sys_memory[0].mb_Base, sys_memory[0].mb_Size, BPPC_EXTRA_PA, BPPC_EXTRA_RAM)) {
+                kprintf("[BPPC] No room for the extra PPC memory in the first memory block\n");
+                while (1) __asm__ volatile("wfe");
+            }
+            mmu_map(BPPC_EXTRA_PA, BPPC_EXTRA_VA, BPPC_EXTRA_RAM, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
+#endif
         }
 #elif PISTORM_BRIDGE
         /* Test bench: the device tree of the emulated Pi lists the first gigabyte only, the shared file has more */
@@ -1435,9 +1564,32 @@ void boot(void *dtree)
         if (globals.blizzard_ppc)
         {
             /* 0x00e00000-0x00ffffff of the Pi hold the Kickstart and the flash of the board: HOLE_* in blizzardppc.c */
+#if BPPC_RAM_EXPERIMENT
+            /* The larger board memory, the copy of its hole and the USB host's memory must lie in the Pi's first block */
+            if (sys_memory[0].mb_Base > 0x01000000 || sys_memory[0].mb_Base + sys_memory[0].mb_Size < BPPC_USB_ARENA_PA + 0x00200000ull) {
+                kprintf("[BPPC] The Pi's first memory block is too small for the board memory\n");
+                while (1) __asm__ volatile("wfe");
+            }
+#endif
             mmu_map(0x00000000, 0x40000000, 0x00e00000, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
-            mmu_map(BPPC_RAM_SIZE + 0x00e00000, 0x40e00000, 0x00200000, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
+            mmu_map(BPPC_HOLE_HOST, 0x40e00000, 0x00200000, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
             mmu_map(0x01000000, 0x41000000, BPPC_RAM_SIZE - 0x01000000, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
+#if BPPC_EXTRA_RAM
+            /* More memory for the PPC from the second block, under the emulator's own areas at its end */
+            if (block_count < 2 || BPPC_EXTRA_PA < sys_memory[1].mb_Base ||
+                BPPC_EXTRA_PA + (uint64_t)BPPC_EXTRA_RAM > sys_memory[1].mb_Base + sys_memory[1].mb_Size) {
+                kprintf("[BPPC] No room for the extra PPC memory in the second memory block\n");
+                while (1) __asm__ volatile("wfe");
+            }
+            mmu_map(BPPC_EXTRA_PA, BPPC_EXTRA_VA, BPPC_EXTRA_RAM, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
+#if USER_HOST
+            /* The user host's program, zone and archive follow it, still under the emulator */
+            if (USER_HOST_END > sys_memory[1].mb_Base + sys_memory[1].mb_Size) {
+                kprintf("[BPPC] No room for the user host in the second memory block\n");
+                while (1) __asm__ volatile("wfe");
+            }
+#endif
+#endif
         }
 #endif
 
@@ -2034,6 +2186,34 @@ void boot(void *dtree)
             uint32_t magic = BE32(*(uint32_t*)image_start);
             void *ptr = NULL;
 
+#if USER_HOST
+            if (user_host_is_program(image_start, initramfs_size))
+            {
+                kprintf("[USER] program %p-%p\n", image_start, image_end);
+#if PPC_SYSTEM_MODE
+                {
+                    /* The archive's file "ppc-rom" starts the PPC core beside the program, as a PPC ROM image would */
+                    uintptr_t rom_size = 0;
+                    const void *image = user_host_file(image_start, initramfs_size, "ppc-rom", &rom_size);
+
+                    if (image && globals.ppc_enable)
+                    {
+                        extern spinlock_t PPCStart;
+                        void *rom = tlsf_malloc_aligned(tlsf, (rom_size + 4095) & ~4095, 4096);
+
+                        kprintf("[USER] PPC ROM of %d bytes at 0xfff00000\n", (int)rom_size);
+                        memcpy(rom, image, rom_size);
+                        mmu_map(mmu_virt2phys((uintptr_t)rom), 0xfff00000, (rom_size + 4095) & ~4095, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
+                        arm_flush_cache((uintptr_t)rom, (rom_size + 4095) & ~4095);
+                        spinlock_release(&PPCStart);
+                    }
+                }
+#endif
+                top_of_ram = (top_of_ram - ((uintptr_t)USER_HOST_MB << 20)) & ~0x1fffffull;
+                kprintf("[USER] exit code %d\n", user_host_run(image_start, initramfs_size, top_of_ram));
+                while(1) __asm__ volatile("wfi");   /* Limit: a trial, nothing else starts after the program */
+            }
+#endif
 #if PPC_SYSTEM_MODE
             if (globals.ppc_enable && magic != 0x3f3 && magic != 0x7f454c46)
             {
@@ -2225,6 +2405,9 @@ void boot(void *dtree)
         if (globals.blizzard_ppc && initramfs_size == 1048576)
         {
             void BPPCInit(const uint8_t *rom, const uint8_t *flash, int trace, int sd_selftest);
+#if USER_HOST
+            user_host_unpack();
+#endif
             BPPCInit(initramfs_loc, (const uint8_t *)initramfs_loc + 524288,
                 dt_find_property(dt_find_node("/emu68"), "blizzard-ppc-trace") != NULL,
                 dt_find_property(dt_find_node("/emu68"), "sd-selftest") != NULL);

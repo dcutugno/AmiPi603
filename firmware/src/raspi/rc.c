@@ -654,6 +654,12 @@ void NetWiredService(void)
             if (t - said > freq) {
                 said = t;                   /* once a second while it lasts */
                 kprintf("[NET] core 1 silent for 1 s at stage %d, core 2 serves the cable meanwhile\n", rc_core1_stage);
+#if USER_HOST
+                {
+                    extern volatile uint32_t ppc_io_mark, user_host_mark, user_host_stage;
+                    kprintf("[NET] PPC access %08x, user host %08x stage %d\n", ppc_io_mark, user_host_mark, user_host_stage);
+                }
+#endif
             }
             goto serve;
         }
@@ -886,6 +892,21 @@ uint32_t MonitorPort(uint32_t offset, int size, int write, uint32_t value)
 
     if (size != 4)
         return 0;
+#if USER_HOST
+    if (r == 59 || r == 60) {       /* as on the Pi 5: the picture on HDMI, width << 16 | height; a pixel of it: write x << 16 | y, read 0x00RRGGBB */
+        extern unsigned rtg_size(void);
+        extern uint32_t rtg_pixel(unsigned x, unsigned y);
+        static uint32_t where;
+
+        if (r == 59) return write ? 0 : rtg_size();
+        if (write) { where = value; return 0; }
+        return rtg_pixel(where >> 16, where & 0xffff);
+    }
+    if (r == 61 || r == 62) {       /* the user-level host: the memory shared with it; asks for a run, tells how it went */
+        extern uint32_t user_host_port(unsigned r, int write, uint32_t value);
+        return user_host_port(r, write, value);
+    }
+#endif
     static uint32_t at[2];                          /* one reader at a time */
     if (write) {
         if (r == 1) mon_asked = 1;

@@ -11,6 +11,10 @@
 
 #define restrict __restrict__
 
+
+#if PI5_RAMPERF
+#include "ramperf.h"
+#endif
 #include <emu68/List>
 #include <emu68/Node>
 #include <emu68/LRUCache>
@@ -19,6 +23,21 @@
 #include "PPC.h"
 #include "ppc_fast_indirect.h"
 #include "ppc_diagnostics.h"
+#if PI5_RAMDIAG
+#if !PI5_CONSOLE_MAC || !PI5_WATCH_HOST || !defined(BCM2712) || !PPC_BOARD
+#error PI5_RAMDIAG requires a private CM5/Pi5 PMU1 build
+#endif
+extern "C" {
+    alignas(64) uint32_t ramdiag_sample[20];
+#if PI5_RAMPERF
+    alignas(64) struct RamPerf rd_perf;
+#if PI5_BLACKBOX
+    alignas(64) struct BlackBox rdbb;
+#endif
+#endif
+
+}
+#endif
 #include "A64.h"
 #include "intc.h"
 #include "disasm.h"
@@ -544,6 +563,12 @@ static inline uint32_t bridgeRaw(const PPCState *ctx, unsigned word)
 
 void PPCMainLoop()
 {
+#if PI5_RAMCOST
+    static RdTrace trace;
+    uint64_t probeFreq;
+    __asm__ volatile("mrs %0, CNTFRQ_EL0":"=r"(probeFreq));
+    const uint32_t probePeriod=probeFreq/1000;
+#endif
     uint32_t LastPC;
     struct PPCState *ctx = GET_HOST_CTX();
 
@@ -569,6 +594,43 @@ void PPCMainLoop()
         __atomic_store_n(&ppc_heartbeat.pc, PC, __ATOMIC_RELAXED);
         __atomic_store_n(&ppc_heartbeat.msr, ctx->MSR, __ATOMIC_RELAXED);
         __atomic_store_n(&ppc_heartbeat.ticks, heartbeat_ticks, __ATOMIC_RELEASE);
+#if PI5_RAMCOST
+        rd_probe(&trace,heartbeat_ticks,probePeriod,PC,ctx->MSR);
+#endif
+#if PI5_RAMDIAG
+        /* One publisher, one request per thermal tick. Never call C with live SIMD state.
+           Word 0 is the request. Word 1 acknowledges a fully published snapshot.
+           The consumer requests the next sample only after copying this one. */
+        static uint32_t published;
+        const uint32_t request = __atomic_load_n(ramdiag_sample, __ATOMIC_ACQUIRE);
+        if (unlikely(request != published)) {
+            uint32_t lr, ctr, cr, xer;
+            __asm__ volatile("mov %w0, w%1" : "=r"(lr) : "i"(REG_LR));
+            __asm__ volatile("mov %w0, w%1" : "=r"(ctr) : "i"(REG_CTR));
+            __asm__ volatile("mov %w0, " REG_CR_ASM : "=r"(cr));
+            __asm__ volatile("mov %w0, " REG_XER_ASM : "=r"(xer));
+            ramdiag_sample[2] = PC;
+            ramdiag_sample[3] = lr;
+            ramdiag_sample[4] = ctr;
+            ramdiag_sample[5] = cr;
+            ramdiag_sample[6] = xer;
+            ramdiag_sample[7] = ctx->MSR;
+            ramdiag_sample[8] = ctx->SRR0;
+            ramdiag_sample[9] = ctx->SRR1;
+            ramdiag_sample[10] = ctx->DAR;
+            ramdiag_sample[11] = ctx->DSISR;
+            ramdiag_sample[12] = ctx->MMU_ROOT;
+            ramdiag_sample[13] = ctx->FAULT_VEC;
+            ramdiag_sample[14] = ctx->INT.DEC;
+            ramdiag_sample[15] = ctx->INT.EXT;
+            ramdiag_sample[16] = ctx->JIT_CACHE_MISS;
+            ramdiag_sample[17] = ctx->JIT_UNIT_COUNT;
+            ramdiag_sample[18] = ctx->DMISS;
+            ramdiag_sample[19] = ctx->IMISS;
+            published = request;
+            __atomic_store_n(ramdiag_sample + 1, request, __ATOMIC_RELEASE);
+        }
+#endif
 #if PPC_WATCHDOG == 1 || PPC_WATCHDOG == 3
         {
             static uint64_t written;
@@ -748,6 +810,12 @@ void PPCMainLoop()
 #if PPC_IRQ_TIMING
                     ppcIrqSample(&ppc_irq_dec, ppc_dec_due, PC);
 #endif
+
+#if PI5_RAMPERF
+                    uint64_t stamp, freq;
+                    __asm__ volatile("mrs %0, CNTPCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(stamp),"=r"(freq));
+                    rd_delivery(stamp,(uint32_t)freq);
+#endif
                     ctx->INT.DEC = 0;
                     vector = 0x900;
                 }
@@ -778,6 +846,13 @@ void PPCMainLoop()
                 */
 
                 /* Store SRR1 (MSR) and SRR0 (PC) */
+
+#if PI5_RAMPERF
+                rd_vector(vector);
+#if PI5_BLACKBOX
+                bb_vector(vector,PC);
+#endif
+#endif
                 ctx->SRR0 = PC;
 #if PPC_SYSTEM_MODE
                 ctx->SRR1 = (ctx->MSR & 0xffff) | srr1_bits;
@@ -849,6 +924,9 @@ void PPCMainLoop()
         if (LastPC == PC)
         {
             countFastIndirect(PPC_FI_C_LAST_PC);
+#if PI5_RAMCOST
+            rd_inc(RD_LAST);
+#endif
             /* Jump to the code now */
             ARMCode();
             continue;
@@ -861,6 +939,9 @@ void PPCMainLoop()
             /* Unit exists ? */
             if (likely(code != NULL))
             {
+#if PI5_RAMCOST
+                rd_inc(RD_QUICK);
+#endif
                 /* Store m68k PC of corresponding ARM code in CTX_LAST_PC */
                 __asm__ volatile("mov " CTX_LAST_PC_ASM ", %w0": :"r"(PC));
 
@@ -923,6 +1004,9 @@ void PPCMainLoop()
                     }
                     countFastIndirect(PPC_FI_C_VERIFY);
                     node = ppcVerifyUnit(n);
+#if PI5_RAMCOST
+                    if (node) rd_inc(RD_REUSE);
+#endif
                     break;
                 }
             }
@@ -1132,10 +1216,14 @@ extern "C" void PPCReportInterrupt(int interrupt)
             if (ctx->dec.scale) {
                 uint64_t now;
                 __asm__ volatile("mrs %0, CNTPCT_EL0" : "=r"(now));
-#if PPC_IRQ_TIMING
+#if PPC_IRQ_TIMING || PI5_RAMPERF
                 const uint64_t due = ctx->dec.deadline;
 #endif
                 if (ctx->dec.expire(now)) {
+#if PI5_RAMPERF
+                    if (!ctx->INT.DEC) rd_deadline(due);
+#endif
+
 #if PPC_IRQ_TIMING
                     if (!ctx->INT.DEC) {
                         ppc_dec_due = due;

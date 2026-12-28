@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * PiWiFi - the Wi-Fi of the Raspberry Pi from the Workbench of AmigaOS 4.
+ * PiNet - the network of an AmiPi603 system from the Workbench of AmigaOS 4: the Wi-Fi of the Raspberry Pi, the
+ * TCP/IP values of the cable and of Wi-Fi, and the clock from a time server. It was called PiWiFi up to 1.1.
  *
  * A window with the networks in reach, a passphrase field, Connect, Forget and Scan, and two lines which say
  * what the cable and the radio are doing. The network joined last is kept in ENVARC:AmiPi603/WiFi (the
@@ -10,9 +11,15 @@
  * The first part of this file has no AmigaOS in it and is tested on the host (run.sh next to it).
  * TCP/IP: the window also keeps one set of values (DHCP, or address, netmask, gateway, name server) for the
  * cable and one for the radio, in ENVARC:AmiPi603/Net, and puts the set of the link in use into the network
- * stack. "PiWiFi WATCH" has no window: it stays in the background (S:Network-Startup) and puts fixed values in
- * at the start and when the frames move from the cable to the radio or back. "PiWiFi APPLY" does that once and
+ * stack. "PiNet WATCH" has no window: it stays in the background (S:Network-Startup) and puts fixed values in
+ * at the start and when the frames move from the cable to the radio or back. "PiNet APPLY" does that once and
  * says what it did. DHCP is left to the start of the system: a change to DHCP shows after a restart.
+ * A link on DHCP shows in its (locked) fields what the network got: address, netmask, gateway, name server.
+ * The clock: a board without a clock chip starts with an old time, and then the certificates of today's servers
+ * are "not valid yet". WATCH asks a time server as soon as a link carries, until it answers, then every six
+ * hours and when the time zone was changed; APPLY asks once. The asking is the system's (timesync.library): the server of the Time preferences
+ * first, pool.ntp.org when that one gives nothing (a new system has none set); the local time follows the
+ * Timezone preferences.
  *
  * No C library and no linear varargs: tag lists are arrays.
  */
@@ -247,6 +254,23 @@ static int carrier_of(uint32_t flags)
     return flags & WIFI_ON_CABLE ? 0 : flags & WIFI_LINK ? 1 : -1;
 }
 
+/* The values the network uses now as the texts of the four fields; nothing where there is none, and nothing at
+   all without an address */
+static void ip_texts(struct ip_set *set, uint32_t address, uint32_t mask, uint32_t gateway, const char *dns)
+{
+    for (unsigned i = 0; i < sizeof(*set); i++) ((char *)set)[i] = 0;
+    if (!address) return;
+    ip_text(set->address, address);
+    if (mask) ip_text(set->mask, mask);
+    if (gateway) ip_text(set->gateway, gateway);
+    put(set->dns, set->dns + sizeof(set->dns) - 1, dns);
+}
+
+static int ip_same(const struct ip_set *a, const struct ip_set *b)
+{
+    return same(a->address, b->address) && same(a->mask, b->mask) && same(a->gateway, b->gateway) && same(a->dns, b->dns);
+}
+
 /* The default gateway in a copy of the routing table (bsdsocket GetRouteInfo): entries of rt_msghdr, header
    bytes each, then the addresses the bits of addrs name (1 destination, 2 gateway), each a sockaddr with its
    length first, padded to four. flags_at/addrs_at: where those two fields are in the header. 0 if none */
@@ -263,7 +287,7 @@ static uint32_t default_gateway(const uint8_t *table, unsigned header, unsigned 
     return 0;
 }
 
-#ifndef PIWIFI_HOST_TEST
+#ifndef PINET_HOST_TEST
 
 #include <dos/dos.h>
 #include <dos/dosextens.h>
@@ -290,6 +314,8 @@ static uint32_t default_gateway(const uint8_t *table, unsigned header, unsigned 
 #include <dos/dostags.h>
 #include <gadgets/checkbox.h>
 #include <interfaces/bsdsocket.h>
+#include <interfaces/timesync.h>
+#include <libraries/timesync.h>
 
 /* The compiler asks for these two for structure initialisers and copies; there is no C library here */
 void *memset(void *p, int c, size_t n)
@@ -304,13 +330,13 @@ void *memcpy(void *to, const void *from, size_t n)
     return to;
 }
 
-static const char version[] __attribute__((used)) = "$VER: PiWiFi 1.1 (23.12.2026)";
+static const char version[] __attribute__((used)) = "$VER: PiNet 1.2 (26.12.2026)";
 #define PREFS "ENVARC:AmiPi603/WiFi"
 #define PREFS_NOW "ENV:AmiPi603/WiFi"
 #define IP_PREFS "ENVARC:AmiPi603/Net"
 #define IP_PREFS_NOW "ENV:AmiPi603/Net"
 #define INTERFACE "AmigaPPCNet"         /* DEVS:NetInterfaces/AmigaPPCNet, as the card is made */
-#define WATCH_PORT "PiWiFi.watch"
+#define WATCH_PORT "PiNet.watch"
 
 enum { GID_LIST = 1, GID_KEY, GID_CONNECT, GID_FORGET, GID_SCAN, GID_AUTO, GID_AUTO_RADIO, GID_SAVE_IP };
 
@@ -325,6 +351,8 @@ struct app {
     Object *automatic[2], *ip_field[2][4];
     Class *layout_class, *button_class, *string_class, *label_class, *check_class;
     struct ip_both ip;
+    struct ip_set shown[2];             /* what the fields of a link on DHCP show now */
+    int shown_valid[2];
     int talk;                           /* APPLY: say on the console what is done */
     struct List nodes;
     struct view view;
@@ -502,12 +530,40 @@ static int apply(struct app *a, int link)
     return rc;
 }
 
+/* The system time from a time server ("PREFS": the one of the Time preferences). 1 if it was set */
+static int clock_from(struct app *a, const char *server)
+{
+    struct Library *base = a->e->OpenLibrary(a->e, "timesync.library", 53);
+    struct TimesyncIFace *ts = base ? (struct TimesyncIFace *)a->e->GetInterface(a->e, base, "main", 1, 0) : 0;
+    struct TagItem tags[] = { { RS_SERVER, (uint32)server }, { RS_SETSYSTIME, TRUE }, { TAG_END, 0 } };
+    const int set = ts && ts->RemoteSyncA(ts, tags) == TSERR_NONE;
+
+    if (ts) a->e->DropInterface(a->e, (struct Interface *)ts);
+    if (base) a->e->CloseLibrary(a->e, base);
+    if (set) tell(a, "clock: set from the time server ", server);
+    return set;
+}
+
+static int clock_sync(struct app *a)
+{
+    const int set = clock_from(a, "PREFS") || clock_from(a, "pool.ntp.org");
+    if (!set) tell(a, "clock: no answer from a time server", "");
+    return set;
+}
+
+/* The zone the Timezone preferences wrote, "CET-1" for example; "" if none */
+static void time_zone(struct app *a, char *to, int size)
+{
+    if (a->d->GetVar(a->d, "TZONE", to, size, GVF_GLOBAL_ONLY) < 0) to[0] = 0;
+}
+
 /* Without a window. once: put the values of the link in use in, and leave. Otherwise stay, and put them in each
    time the frames move to the other link. Only fixed values: DHCP is done when the network starts */
 static void watch(struct app *a, int once)
 {
     struct MsgPort *port = 0;
-    int last = -2;
+    int last = -2, clock_wait = 0;      /* rounds of two seconds until the time server is asked again */
+    char zone[64], zone_was[64];
 
     a->talk = once;
     if (!a->net) { tell(a, "amigappc-net.device does not open", ""); return; }
@@ -518,7 +574,12 @@ static void watch(struct app *a, int once)
         a->e->Permit(a->e);
         if (!port) return;                      /* one is enough */
     }
+    time_zone(a, zone_was, sizeof(zone_was));
     for (;;) {
+        /* Another time zone: AmigaOS leaves the clock as it is. Asked a round later, when all of it is saved */
+        time_zone(a, zone, sizeof(zone));
+        if (!same(zone, zone_was)) clock_wait = 2;
+        put(zone_was, zone_was + sizeof(zone_was), zone);
         if (!net_command(a, WIFI_GET_STATUS, a->status, sizeof(a->status)) && parse_status(a->status, &a->view)) {
             const int now = carrier_of(a->view.flags);
             if (once && now < 0) tell(a, "no link: nothing to set", "");
@@ -528,6 +589,7 @@ static void watch(struct app *a, int once)
                 apply(a, now);
                 last = now;
             }
+            if (now >= 0 && --clock_wait <= 0) clock_wait = clock_sync(a) ? 6 * 60 * 30 : 5;
         }
         if (once || (a->e->SetSignal(a->e, 0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)) break;
         a->d->Delay(a->d, 100);
@@ -651,7 +713,60 @@ static void show(struct app *a)
     }
 }
 
-/* Once a second: the status, the end of a scan, the end of a join */
+/* What the network stack uses now (address and netmask of the interface, default gateway, first name server) */
+static void ip_now(struct app *a, struct ip_set *now)
+{
+    struct Library *base = a->e->OpenLibrary(a->e, "bsdsocket.library", 4);
+    struct SocketIFace *so = base ? (struct SocketIFace *)a->e->GetInterface(a->e, base, "main", 1, 0) : 0;
+    struct sockaddr_in address = { 0 }, mask = { 0 };
+    struct TagItem tags[] = { { IFQ_Address, (uint32)&address }, { IFQ_NetMask, (uint32)&mask }, { TAG_END, 0 } };
+    uint32_t gateway = 0;
+    char dns[16] = "";
+
+    if (so) {
+        struct rt_msghdr *table = so->GetRouteInfo(so, AF_INET, RTF_GATEWAY);
+        struct List *list = so->ObtainDomainNameServerList(so);
+        so->QueryInterfaceTagList(so, (STRPTR)INTERFACE, tags);
+        if (table) {
+            gateway = default_gateway((const uint8_t *)table, sizeof(*table), offsetof(struct rt_msghdr, rtm_flags),
+                                      offsetof(struct rt_msghdr, rtm_addrs));
+            so->FreeRouteInfo(so, table);
+        }
+        if (list) {
+            const struct DomainNameServerNode *first = (const struct DomainNameServerNode *)a->e->GetHead(a->e, list);
+            if (first) put(dns, dns + sizeof(dns) - 1, (const char *)first->dnsn_Address);
+            so->ReleaseDomainNameServerList(so, list);
+        }
+        a->e->DropInterface(a->e, (struct Interface *)so);
+    }
+    if (base) a->e->CloseLibrary(a->e, base);
+    ip_texts(now, address.sin_addr.s_addr, mask.sin_addr.s_addr, gateway, dns);
+}
+
+/* A link on DHCP: its fields (locked) show what the network uses now while the frames go over that link, and
+   nothing otherwise. Fields the user may write in (DHCP off) are left alone */
+static void show_dhcp(struct app *a)
+{
+    const int carrying = carrier_of(a->view.flags);
+
+    for (int link = 0; link < 2; link++) {
+        struct ip_set want;
+        uint32 on = 0;
+
+        a->in->GetAttr(a->in, GA_Selected, a->automatic[link], &on);
+        if (!on) { a->shown_valid[link] = 0; continue; }
+        if (link == carrying) ip_now(a, &want); else ip_texts(&want, 0, 0, 0, "");
+        if (a->shown_valid[link] && ip_same(&want, &a->shown[link])) continue;
+        a->shown[link] = want;
+        a->shown_valid[link] = 1;
+        tag_set(a, a->ip_field[link][0], STRINGA_TextVal, (uint32_t)a->shown[link].address);
+        tag_set(a, a->ip_field[link][1], STRINGA_TextVal, (uint32_t)a->shown[link].mask);
+        tag_set(a, a->ip_field[link][2], STRINGA_TextVal, (uint32_t)a->shown[link].gateway);
+        tag_set(a, a->ip_field[link][3], STRINGA_TextVal, (uint32_t)a->shown[link].dns);
+    }
+}
+
+/* Once a second: the status, the end of a scan, the end of a join, the values of a link on DHCP */
 static void tick(struct app *a)
 {
     a->ticks++;
@@ -691,6 +806,7 @@ static void tick(struct app *a)
     else if ((a->view.flags & WIFI_LINK) && a->ticks % 5 == 0)
         net_command(a, WIFI_REFRESH, 0, 0);
     show(a);
+    show_dhcp(a);
 }
 
 static void start_scan(struct app *a)
@@ -803,7 +919,7 @@ static void run(struct app *a, struct MsgPort *timer_port, struct TimeRequest *t
             { LAYOUT_AddChild, (uint32_t)a->note }, { CHILD_WeightedHeight, 0 },
             { TAG_END, 0 } };
         Object *main = object(a, layout, main_tags);
-        struct TagItem window_tags[] = { { WA_Title, (uint32_t)"PiWiFi" }, { WA_DragBar, TRUE }, { WA_CloseGadget, TRUE },
+        struct TagItem window_tags[] = { { WA_Title, (uint32_t)"PiNet" }, { WA_DragBar, TRUE }, { WA_CloseGadget, TRUE },
             { WA_DepthGadget, TRUE }, { WA_SizeGadget, TRUE }, { WA_Activate, TRUE }, { WA_InnerWidth, 460 },
             { WINDOW_Position, WPOS_CENTERSCREEN }, { WINDOW_Layout, (uint32_t)main }, { TAG_END, 0 } };
         a->window = a->list && a->key && row && ip_row && save && main ? object(a, window_class, window_tags) : 0;
@@ -905,4 +1021,4 @@ int _start(char *args, int length, struct ExecBase *sys)
     return rc;
 }
 
-#endif /* PIWIFI_HOST_TEST */
+#endif /* PINET_HOST_TEST */

@@ -49,11 +49,16 @@ deviations = collections.Counter()
 coverage = collections.defaultdict(set)
 probes = []
 optional = []
+absent = 0
 for i, row in enumerate(records):
     ref, fork = [struct.unpack_from('>II', data, i * 8) for data in dumps]
     cls = (ref[0] >> 12) & 31
     ref_trap, fork_trap = [struct.unpack_from('>I', data, 0x10000 + i * 4)[0] for data in dumps]
-    if fork_trap or (ref_trap and not row['name'].startswith(('fsqrt/', 'fsqrt./', 'fsqrts/', 'fsqrts./'))):
+    sqrt = row['name'].startswith(('fsqrt/', 'fsqrt./', 'fsqrts/', 'fsqrts./'))
+    if sqrt and ref_trap and fork_trap:     # a fork without fsqrt, like the 603e and the reference
+        absent += 1
+        continue
+    if fork_trap or (ref_trap and not sqrt):
         bad += 1
         print(f'FAIL {i} {row["name"]}: unexpected program exception ref={ref_trap} fork={fork_trap}')
     if ref_trap and not fork_trap and row['name'].startswith(('fsqrt/', 'fsqrt./', 'fsqrts/', 'fsqrts./')):
@@ -93,11 +98,13 @@ if reference_bad:
     print(f'FAIL fprf reference classes: {reference_bad} unexpected; inspect reference semantics/optional opcodes')
 else:
     print('PASS fprf reference classes: all available declared classes observed')
+if absent:
+    print(f'INFO optional sqrt: {absent} program exceptions in the reference and in the fork alike')
 if optional:
     print(f'INFO optional sqrt: {len(optional)} reference program exceptions; '
           'fork checked against explicit FPRF classes and Rc relationship only')
 print(f'FAIL fprf: {bad}/{len(records)} records differ' if bad else
-      f'PASS fprf: {len(records) - len(optional) - sum(deviations.values())} reference records, '
+      f'PASS fprf: {len(records) - len(optional) - absent - sum(deviations.values())} reference records, '
       f'FPSCR mask={meta["mask"]:08x} and CR identical')
 if optional and not bad:
     print(f'PASS fprf optional sqrt: {len(optional)} fork class/CR1 checks (no reference execution)')
