@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Reorder an amitools RDB without changing geometry or filesystem payloads."""
+"""Reorder an amitools RDB, and correct what Media Toolbox rejects in it, without changing geometry or payloads."""
 from pathlib import Path
 import struct
 
@@ -81,6 +81,13 @@ def reorder(path):
                 put(block, field, END if pointer == END else mapping[pointer])
             if old == 0:
                 put(block, 38, len(order) - 1)
+                # Not the last disk (RDBFF_LAST) or target (RDBFF_LASTTID): the FAT partition follows as unit 1.
+                put(block, 5, word(block, 5) & ~0x05)
+                # No boot code and the reserved longwords: amitools leaves 0, which points at the RDB itself.
+                for field in range(10, 16):
+                    put(block, field, END)
+            else:
+                put(block, 3, word(blocks[0], 3))  # amitools leaves host ID 0 in FSHD and LSEG
             put(block, 2, 0)
             put(block, 2, -checksum(block) & END)
             revised[mapping[old]] = block

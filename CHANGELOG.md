@@ -4,6 +4,7 @@ The most important changes of each release. The full notes, with what was tested
 
 ## Unreleased
 - Card maker: the FAT boot partition now records 63 sectors per track and 255 heads, so AmigaOS 4.1 no longer warns "Volume exceeds end of disk" when mounting it. Existing cards keep the warning until rebuilt.
+- Card maker: the RDB of a new card no longer has the faults Media Toolbox reported (boot code pointer, filesystem host ID, "last disk" flags).
 
 ## 0.4.1
 - 1584 MiB of memory for AmigaOS, without Zorro cards, on the Raspberry Pi 5, Compute Module 5, Raspberry Pi 4 and Compute Module 4 with 2 GB or more. A Pi 4 with 1 GB keeps 512 MiB.

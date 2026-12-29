@@ -71,7 +71,7 @@ class InstallTests(unittest.TestCase):
 
 
 class RDBTests(unittest.TestCase):
-    def test_reorder_preserves_every_other_value_and_data(self):
+    def test_reorder_and_corrections_preserve_every_other_value_and_data(self):
         from amitools.tools import rdbtool
         for partitions in (1, 2):
             with self.subTest(partitions=partitions), tempfile.TemporaryDirectory() as tmp:
@@ -95,9 +95,14 @@ class RDBTests(unittest.TestCase):
                     after, new_order = rdb.layout(stream)
                 self.assertEqual(new_order, list(range(len(order))))
                 self.assertEqual([after[i][:4] for i in range(partitions + 2)], [b'RDSK'] + [b'PART'] * partitions + [b'FSHD'])
+                # What Media Toolbox rejects in the amitools RDB: last-disk flags, boot code pointer 0, host ID 0
+                self.assertEqual(rdb.word(after[0], 5), rdb.word(before[0], 5) & ~0x05)
+                self.assertEqual([rdb.word(after[0], i) for i in range(10, 16)], [rdb.END] * 6)
+                self.assertEqual({rdb.word(block, 3) for block in after.values()}, {7})
                 for new, old in enumerate(order):
                     a, b = bytearray(before[old]), bytearray(after[new])
-                    fields = (2, 7, 8, 38) if old == 0 else (2, 4, 18) if a[:4] == b'FSHD' else (2, 4)
+                    fields = ((2, 5, 7, 8, *range(10, 16), 38) if old == 0 else
+                              (2, 3, 4, 18) if a[:4] == b'FSHD' else (2, 3, 4))
                     for field in fields:
                         rdb.put(a, field, 0); rdb.put(b, field, 0)
                     self.assertEqual(a, b)  # Includes every LSEG byte and every partition environment value.
