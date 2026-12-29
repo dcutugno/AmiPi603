@@ -53,6 +53,12 @@
 #define TD_FORMAT64 27
 #endif
 
+/* The library version, its ID string and the revision SCSI INQUIRY reports */
+#define DEVICE_VERSION 1
+#define DEVICE_REVISION 7
+#define TEXT_(x) #x
+#define TEXT(x) TEXT_(x)
+#define VERSION_TEXT TEXT(DEVICE_VERSION) "." TEXT(DEVICE_REVISION)
 #ifdef SD_LOOPBACK
 #define DEVICE_NAME "amigappc-sd-test.device"
 #include "fixture.h"
@@ -482,9 +488,9 @@ static struct sd_base *init(struct sd_base *base, BPTR segment, struct ExecIFace
     lib->lib_Node.ln_Type = NT_DEVICE;
     lib->lib_Node.ln_Name = (STRPTR)DEVICE_NAME;
     lib->lib_Flags = LIBF_CHANGED | LIBF_SUMUSED;
-    lib->lib_Version = 1;
-    lib->lib_Revision = 7;
-    lib->lib_IdString = (STRPTR)DEVICE_NAME " 1.7";
+    lib->lib_Version = DEVICE_VERSION;
+    lib->lib_Revision = DEVICE_REVISION;
+    lib->lib_IdString = (STRPTR)DEVICE_NAME " " VERSION_TEXT;
     base->sense_key = 0;
     base->sense_asc = 0;
     for (int i = 0; i < 4; ++i)
@@ -799,7 +805,7 @@ static int scsi(struct sd_base *base, struct IOStdReq *io, int prepare)
         reply[3] = 2;
         reply[4] = 31;
         for (int i = 0; i < 28; ++i)
-            reply[8 + i] = "AmigaPPC" "microSD card    " "1.4 "[i];
+            reply[8 + i] = "AmigaPPC" "microSD card    " VERSION_TEXT "    "[i]; /* 4 of revision */
         n = cmd[4] && cmd[4] < 36 ? cmd[4] : 36; /* the same */
         break;
     case 0x1a: /* mode sense (6): Media Toolbox asks for the geometry pages and gives up on the disk without them */

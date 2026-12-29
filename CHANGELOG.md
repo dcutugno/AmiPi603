@@ -4,6 +4,7 @@ The most important changes of each release. The full notes, with what was tested
 
 ## Unreleased
 - `amigappc-sd.device`: MODE SENSE and TD_GETGEOMETRY report the same geometry for an Amiga disk, that of its RigidDiskBlock (128 heads and 64 sectors, as upstream Emu68, where there is none). The boot partition is unchanged.
+- `amigappc-sd.device`: SCSI INQUIRY reports the driver's own version; it said 1.4 since the first release.
 
 ## 0.4.1
 - 1584 MiB of memory for AmigaOS, without Zorro cards, on the Raspberry Pi 5, Compute Module 5, Raspberry Pi 4 and Compute Module 4 with 2 GB or more. A Pi 4 with 1 GB keeps 512 MiB.

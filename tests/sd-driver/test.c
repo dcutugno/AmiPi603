@@ -895,7 +895,7 @@ static void test_scsi_buffers(void)
                         CHECK(base.sense_key == 0 && base.sense_asc == 0);
                     }
                     if (cmd[0] == 0x12 && n == 36)
-                        CHECK(memcmp(data + 9, "AmigaPPCmicroSD card    1.4 ", 28) == 0);
+                        CHECK(memcmp(data + 9, "AmigaPPCmicroSD card    1.7 ", 28) == 0);
                     if (cmd[0] == 0x25 && n == 8) {
                         CHECK(data[1] == 0 && data[2] == 0xff && data[3] == 0xff && data[4] == 0xff);
                         CHECK(data[7] == 2 && data[8] == 0);
