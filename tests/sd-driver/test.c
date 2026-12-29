@@ -1426,6 +1426,25 @@ static void test_geometry(void)
             CHECK(data[28] == 4 && data[33] == t[k].want_heads);
             CHECK(((uint32_t)data[30] << 16 | data[31] << 8 | data[32]) == cylinders);
         }
+    /* A block of the search that cannot be read, the first or a later one: both still answer, with 128 x 64, and the
+     * next query finds the RDB */
+    rdb_geometry(disk, 5, 1000, 32, 16);
+    for (unsigned fail = 1; fail <= 3; fail += 2)
+        for (unsigned again = 0; again < 2; ++again) {
+            const uint32_t heads = again ? 16 : 128, track = again ? 32 : 64, sectors = 96468992;
+            reset(); capacity = sectors; request(&io, TD_GETGEOMETRY, 0);
+            io.io_Data = &geometry; io.io_Length = sizeof(geometry);
+            transfer(search, sizeof(search), 0, 0); media = disk; fail_batch = again ? 0 : fail;
+            run(&io, 0);
+            CHECK(batches == (again ? 6 : fail) && geometry.dg_TotalSectors == sectors);
+            CHECK(geometry.dg_Heads == heads && geometry.dg_TrackSectors == track);
+            reset(); capacity = sectors; scsi_request(&io, &c, cmd, 6);
+            c.scsi_Data = (void *)data; c.scsi_Length = sizeof(data);
+            transfer(search, sizeof(search), 0, 0); media = disk; fail_batch = again ? 0 : fail;
+            run(&io, 0);
+            CHECK(batches == (again ? 6 : fail) && c.scsi_Status == 0 && c.scsi_Actual == 52);
+            CHECK(data[15] == track && data[33] == heads);
+        }
     media = NULL; further = 0; capability = old_capability;
     puts("PASS: MODE SENSE and TD_GETGEOMETRY report the RDB's geometry, else 128 x 64");
 }
