@@ -16,7 +16,7 @@ AmiPi603 runs AmigaOS 4.1 Final Edition on an Amiga 1200 with a PiStorm32-lite a
 ## What you need
 
 - An Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4, Compute Module 4, Raspberry Pi 5 or Compute Module 5 (the Pi 5 and the Compute Module 5 need cooling).
-- Your own AmigaOS 4.1 Final Edition Classic installation media, and optionally the official Final Edition updates you own.
+- Your own AmigaOS 4.1 Final Edition Classic installation media, and optionally the official Final Edition updates you own. The original AmigaOS 4.1 Final Edition for Classic is available from Hyperion Entertainment as a [direct download](https://www.hyperion-entertainment.com/index.php/where-to-buy/direct-downloads).
 - A 512 KiB Kickstart 3.x dump.
 - A microSD card for the Pi.
 
