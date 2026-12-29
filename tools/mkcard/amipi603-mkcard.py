@@ -349,6 +349,13 @@ def fat_image(path, source):
         for p in source.rglob('*'):
             if p.is_file() and fs.readbytes(p.relative_to(source).as_posix()) != p.read_bytes():
                 raise ValueError('FAT readback mismatch')
+    # pyfatfs leaves 0 sectors per track and 0 heads. CrossDOS of AmigaOS 4.1 divides the size by them for a volume
+    # that starts its unit, as this one does for amigappc-sd.device, and warns "Volume exceeds end of disk".
+    with path.open('r+b') as f:
+        backup = struct.unpack_from('<H', f.read(512), 50)[0]
+        for sector in (0, backup):
+            f.seek(sector * 512 + 24)
+            f.write(struct.pack('<HH', 63, 255))
 
 
 def amiga_image(path, tree, ffs, live, install_mb):

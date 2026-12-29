@@ -2,6 +2,9 @@
 
 The most important changes of each release. The full notes, with what was tested and what is known, are in [docs/RELEASE.md](docs/RELEASE.md).
 
+## Unreleased
+- Card maker: the FAT boot partition now records 63 sectors per track and 255 heads, so AmigaOS 4.1 no longer warns "Volume exceeds end of disk" when mounting it. Existing cards keep the warning until rebuilt.
+
 ## 0.4.1
 - 1584 MiB of memory for AmigaOS, without Zorro cards, on the Raspberry Pi 5, Compute Module 5, Raspberry Pi 4 and Compute Module 4 with 2 GB or more. A Pi 4 with 1 GB keeps 512 MiB.
 - A 3D driver over Mesa on the same boards: MiniGL programs reach the GPU through Mesa's V3D driver on the ARM (`minigl.library` in `Libs/AmiPi603/`, loaded by `C:GLLib`; the system's MiniGL stays). Quake II 156 against 30 frames per second at 640x480 on a Compute Module 5; Quake III Arena runs (124 frames per second there, 47 on a Compute Module 4).

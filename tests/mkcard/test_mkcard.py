@@ -356,6 +356,9 @@ class CardTests(unittest.TestCase):
                 found[data[at:at + 11]] = data[start:start + struct.unpack_from('<I', data, at + 28)[0]]
         self.assertEqual(found.get(b'AMIPI603IMG'), b'AmiPi603.img')
         self.assertEqual(found.get(b'CONFIG  TXT'), b'config.txt')
+        # OS4's CrossDOS warns "Volume exceeds end of disk" without sectors per track and heads, backup sector too
+        for sector in (0, struct.unpack_from('<H', data, 50)[0]):
+            self.assertEqual(struct.unpack_from('<HH', data, sector * 512 + 24), (63, 255))
 
     def test_iso_names_and_bounds(self):
         with tempfile.TemporaryDirectory() as tmp:
