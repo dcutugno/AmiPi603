@@ -3,12 +3,15 @@
 The most important changes of each release. The full notes, with what was tested and what is known, are in [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Unreleased
-- Based on Emu68 v26.0 (was a snapshot between 1.1.0 beta.1 and 26.0, commit 61a61f7). Not yet tested on an Amiga.
+- Based on Emu68 v26.0 (was a snapshot between 1.1.0 beta.1 and 26.0, commit 61a61f7).
+- Tested on an Amiga 1200 (PAL build) with a Compute Module 4 with 1 GB: Workbench, SD card, RTG screen, wired network and PiBench. Not yet tested on hardware: the kernel for 2 GB and more with the 3D driver over Mesa, the Raspberry Pi 5 and Compute Module 5, USB devices and sound.
 - From Emu68 v26.0: the 68k JIT and boot code, PiStorm32-lite stealth mode, the newer allocator.
 - The PowerPC engine is the one of Emu68 v26.0, with chained translation units and its jump cache. The 603e system mode, the MMU and the Blizzard PPC board are layers on top of it (`include/emu68/ppc/system_mode.hpp`, `system_loop.hpp`, `src/PPC_MMU.cpp`, `src/PPC_Bridge.cpp`). It replaces AmiPi603's own shortcuts for the same purpose; the build options `PPC_FAST_INDIRECT`, `PPC_BRIDGE_LOOP_POLL` and `PPC_BRIDGE_INLINE` are gone.
 - The Raspberry Pi 5 code is the one of Emu68 v26.0: start, memory map, reset sequence, FPGA loading, interrupt routing, throttling and LED monitor. The board's own screen, monitor, fan, audio, USB and network parts are hooks in it or separate files.
 - Load with update instructions in an invalid form (rA = 0 or rA = rD: lbzu, lhau, lhzu, lwzu) now raise a program exception, as Emu68 v26.0 does.
 - Pi 4: the registers of the wired network controller moved to 0xf3800000. Emu68 v26.0 places other peripherals at the address used before.
+- PiBench on that Compute Module 4, against the same merge with AmiPi603's own PowerPC engine: calls spread over 64 code pages 6.6 times as fast, calls of 68k code 35 % faster, floating point 10 %, integer work and task switches 6 %. Reading 32 MiB in shuffled pages was 8 % slower in one run, not yet explained.
+- New test of the PowerPC engine on QEMU, `tests/ppc-qemu/run.sh`: random instructions against qemu-ppc, and exceptions, address translation and the decrementer.
 - Updating to a later Emu68 is described in [docs/BUILD.md](docs/BUILD.md#updating-emu68).
 
 ## 0.4.1

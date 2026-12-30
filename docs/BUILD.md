@@ -90,6 +90,15 @@ python3 -m pip install -r tools/mkcard/requirements.txt
 python3 -B tests/mkcard/test_mkcard.py
 ```
 
+The PowerPC engine has a test of its own on QEMU, to run after changes to it and after an update of Emu68. It is not part of `run-host.sh` because it builds two kernels first, which takes some minutes:
+
+```sh
+sh tests/ppc-qemu/run.sh                 # engine settings of the Pi 4 and the Pi 5 kernels
+SEEDS="5 6 7" sh tests/ppc-qemu/run.sh pi5
+```
+
+It runs 630 random instruction tests and programs per seed on the engine and on `qemu-ppc`, and privileged tests (exceptions, address translation, mode switches, decrementer, changed code) against `system.expected`. The kernels have neither PiStorm nor the Blizzard board: board events, the bus and the Pi 5 hardware need an Amiga. Two things are left out on purpose. The class of a denormalized single in FPSCR: qemu-ppc reports the one of the number as a double. And `fmadds` and its relatives where the double lies exactly between two singles: Emu68 rounds twice, and the last place can be off by one.
+
 Optional reference checks accept `MESA_SOURCE` pointing to the `src` directory of Mesa revision `5719eb72fdfa70add61954c51e066b7d3642c729`. Mesa sources are not bundled. `W3D_INTERFACE_TABLE` can supply an independent local interface table; its absence skips only those comparisons. `PAULA_BUS_BASELINE` can supply an older bus source for object comparison. Optional music fixtures belong under `tests/reference/mods`. Missing references produce explicit SKIP output, not passes. The approved inherited headers are present, so their firmware call-site compilation checks run again.
 
 ## Inherited inputs and hardware acceptance
