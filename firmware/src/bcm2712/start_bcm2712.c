@@ -22,6 +22,10 @@
 
 extern void *tlsf;
 
+/* AmiPi603 */
+#include "config.h"
+#include "ppc_platform.h"
+
 void bcm2712_configure_memory_dt(void)
 {
     /*
@@ -49,6 +53,9 @@ void bcm2712_configure_memory_dt(void)
     int old_blocks = mp->op_length / (4 * entry_words);
     uint32_t *old_r = (uint32_t *)mp->op_value;
     uint64_t max_pa = 0;
+#if PPC_BOARD
+    int board_fits = 0;
+#endif
 
     for (int b = 0; b < old_blocks; b++) {
         uint64_t ba = 0;
@@ -62,7 +69,25 @@ void bcm2712_configure_memory_dt(void)
         if (ba + bs > max_pa) {
             max_pa = ba + bs;
         }
+        kprintf("[BOOT] Pi memory as given: %p, %p bytes\n", (void *)ba, (void *)bs);
+#if PPC_BOARD
+        if (pi5_board_fits(ba, bs, BPPC_RAM_SIZE)) board_fits = 1;
+#endif
     }
+
+    mmu_view_limit(max_pa);
+
+#if PPC_BOARD
+    if (globals.blizzard_ppc) {
+        if (!board_fits) {
+            kprintf("[BPPC] Pi 5 needs contiguous board RAM\n");
+            while (1) __asm__ volatile("wfe");
+        }
+        /* VideoCore.card's memory: that driver is for the Pi 4's GPU, and the extra memory of the PPC needs the room */
+        of_property_t *vc4 = dt_find_property(dt_find_node("/emu68"), "vc4-mem");
+        if (vc4 && vc4->op_length >= 8) ((uint32_t *)vc4->op_value)[1] = 0;
+    }
+#endif
 
     uint64_t b0_size = (max_pa < 0x3D000000ULL) ? (max_pa & ~0x1FFFFFULL) : 0x3D000000ULL;
     int new_blocks = (max_pa >= 0x46000000ULL) ? 2 : 1;
@@ -78,6 +103,11 @@ void bcm2712_configure_memory_dt(void)
     if (new_blocks == 2) {
         uint64_t top_pa = (max_pa > 0x7F800000ULL) ? 0x7F800000ULL : (max_pa & ~0x1FFFFFULL);
         uint64_t b1_base = 0x42000000ULL;
+#if PPC_BOARD
+        /* Blizzard owns the first Z3 slot. Its actual DMA buffers must be
+           backed at their guest addresses, including the first 32 MiB. */
+        if (globals.blizzard_ppc) b1_base = PI5_BPPC_BASE;
+#endif
         uint64_t b1_size = top_pa - b1_base;
         nr[entry_words + ac - 1] = BE32((uint32_t)b1_base);
         nr[entry_words + ac + sc - 1] = BE32((uint32_t)b1_size);
@@ -587,8 +617,14 @@ void bcm2712_start_secondary_cores(volatile uint8_t *boot_lock_ptr,
     uintptr_t sec_pa = mmu_virt2phys((intptr_t)secondary_start);
 
     /* Wake CPU 2 (PiStorm bus/interrupt core) and optionally CPU 3 (PowerPC JIT core) */
+#if PPC_BOARD
+    /* AmiPi603: CPU 1 as well, for the SD card and USB, before the PPC (see pi5_boot_core()) */
+    uint32_t target_cores[3] = { pi5_boot_core(0), pi5_boot_core(1), pi5_boot_core(2) };
+    uint32_t core_count = globals.ppc_enable ? 3u : 1u;
+#else
     uint32_t target_cores[2] = { 2u, 3u };
     uint32_t core_count = globals.ppc_enable ? 2u : 1u;
+#endif
 
     for (uint32_t idx = 0; idx < core_count; idx++) {
         uint32_t core = target_cores[idx];
@@ -600,6 +636,7 @@ void bcm2712_start_secondary_cores(volatile uint8_t *boot_lock_ptr,
         clear_entire_dcache();
 
         /* Also write warm-reload mailbox (@ PA 0x3D010018 for CPU 2, 0x3D010020 for CPU 3) */
+        if (core != 1u) /* the word of CPU 1 would be BCM2712_SEC_MBOX_VA[0], the stop flag */
         *(volatile uint64_t *)(0xffffffb03d010008ULL + (uint64_t)core * 8ULL) = LE64(sec_pa);
         __asm__ volatile("dsb sy" ::: "memory");
 
@@ -613,6 +650,18 @@ void bcm2712_start_secondary_cores(volatile uint8_t *boot_lock_ptr,
         kprintf("[BOOT] Waking CPU %u via PSCI_CPU_ON(0x%x, %p) -> rc=%d, stack=%p\n",
                 core, core << 8, (void *)sec_pa, (int)psci_rc, (void *)*temp_stack_ptr);
 
+#if PPC_BOARD
+        /* A late core must never run with another core's stack */
+        uint64_t start, now, hz;
+        __asm__ volatile("mrs %0, CNTPCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(start), "=r"(hz));
+        while (__atomic_load_n(boot_lock_ptr, __ATOMIC_ACQUIRE)) {
+            __asm__ volatile("yield; mrs %0, CNTPCT_EL0" : "=r"(now));
+            if (now - start >= 5 * hz) {
+                kprintf("[BOOT] CPU %u failed to acknowledge PSCI start\n", core);
+                while (1) __asm__ volatile("wfe");
+            }
+        }
+#endif
         for (uint32_t wait = 0; wait < 5000000u; wait++) {
             if (!__atomic_test_and_set(boot_lock_ptr, __ATOMIC_ACQUIRE)) {
                 break;

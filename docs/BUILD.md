@@ -41,6 +41,27 @@ The release firmware reads the Cypress Wi-Fi files from the AP603WF1 container t
 
 Upstream CMake still uses its historical internal target names. The published firmware artifact is renamed AmiPi603. 
 
+## Updating Emu68
+
+`firmware/` is the source tree of Emu68 with the AmiPi603 changes. It has no Git history of Emu68, so merge in a clone of Emu68, where Git knows the common base, and copy the result back:
+
+```sh
+git clone https://github.com/michalsc/Emu68 emu68-merge && cd emu68-merge
+git checkout -b amipi603 v26.0                      # the base named in NOTICE
+git rm -rq . && cp -R <AmiPi603>/firmware/. . && git add -Af && git commit -m "AmiPi603"
+git merge <new Emu68 tag>                           # resolve, build, test, commit
+git archive HEAD | tar x -C <AmiPi603>/firmware     # into an emptied firmware/
+```
+
+Then name the new base in `NOTICE` and in the first line of the recipe above. To keep the next merge small, leave the files of Emu68 as they are where possible: put AmiPi603 code into its own files and call it from a short block under `#if PPC_SYSTEM_MODE`, `PPC_BRIDGE` or `PPC_BOARD`, or under `globals.blizzard_ppc`. Do not reformat or reorder upstream code.
+
+| Part | Files of Emu68 | AmiPi603 additions |
+|---|---|---|
+| PowerPC engine | `src/PPC_*.cpp`, `include/PPC.h`, `include/emu68/ppc/` | `PPC_MMU.cpp`, `PPC_Bridge.cpp`, and in `include/emu68/ppc/`: `system_*`, `decrementer.hpp`, `fault_search.hpp`, `flag_liveness.hpp`, `fprf.hpp`, `stream_loop.hpp` |
+| Raspberry Pi 5 | `src/bcm2712/start_bcm2712.c`, `support_bcm2712.c`, `bcm2712_*`, `src/pistorm/ps_bcm2712_*.c` | `src/bcm2712/ppc_*` (`ppc_support_screen.inc` and `ppc_support_monitor.inc` belong to `support_bcm2712.c`), `pi5_*`, `v71_*`, `v3d71.c` |
+| Pi 4 bus code | `src/pistorm/ps_protocol.c`, `src/raspi/` | hooks in these files |
+| Board and devices | - | `src/boards/`, `src/usb/` |
+
 ## Card Maker
 
 AmiPi603 Card Maker (`tools/mkcard/amipi603-card.py`) is built for each release, after the PAL and NTSC release folders exist, on a Mac with Python 3.12 and Tk (for example Homebrew `python-tk@3.12`) and Docker:

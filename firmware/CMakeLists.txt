@@ -365,7 +365,9 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
         add_compile_definitions(RASPI)
     elseif(${TARGET} STREQUAL "bcm2712")
         list(APPEND TARGET_FILES
+            src/bcm2712/start_bcm2712.c
             src/bcm2712/support_bcm2712.c
+            src/bcm2712/bcm2712_hdmi.c
             src/bcm2712/ppc_ethernet.c
             src/bcm2712/ppc_usb_probe.c
             src/bcm2712/ppc_usb.c

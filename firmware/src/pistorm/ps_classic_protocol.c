@@ -797,9 +797,12 @@ extern int board_idx;
 extern uint32_t overlay;
 volatile int ignore_reset = 0;
 
+extern void PPC_PauseForReset(void);
+extern void PPC_ResumeAfterReset(void);
 
 void ps_pulse_reset()
 {
+    PPC_PauseForReset();
 
     /* Wait until RESET line is free */
     while ((LE32(*(gpio + 13)) & (1 << PIN_RESET)) == 0) {
@@ -819,6 +822,7 @@ void ps_pulse_reset()
     usleep(10000);
     ignore_reset = 0;
 
+    PPC_ResumeAfterReset();
 }
 
 void ps_send_reset()

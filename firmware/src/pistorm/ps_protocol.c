@@ -2328,6 +2328,9 @@ static void ps32_load_stealth_firmware()
 }
 
 
+extern void PPC_PauseForReset(void);
+extern void PPC_ResumeAfterReset(void);
+
 void ps_pulse_reset()
 {
     amigaInputReset(&amiga_input);
@@ -2343,6 +2346,7 @@ void ps_pulse_reset()
 #endif
     ignore_reset = 1;
 
+    PPC_PauseForReset();
 
     if (pistorm_model == PISTORM_MODEL_16) {
         kprintf("[PS] Set DTACK delay\n");
@@ -2470,6 +2474,7 @@ void ps_pulse_reset()
     board = &__boards_start;
     board_idx = 0;
 
+    PPC_ResumeAfterReset();
 
     ignore_reset = 0;
 #if PPC_BOARD && PPC_PAULA_HDMI && !PISTORM_BRIDGE
@@ -2751,6 +2756,8 @@ void ps_send_reset()
     bridge_reset();
     return;
 #endif
+    PPC_PauseForReset();
+
     if(gic_available())
         gic_local_disable();
 
@@ -2781,6 +2788,8 @@ void ps_send_reset()
 
     usleep(10000);
 
+
+    PPC_ResumeAfterReset();
 
     ignore_reset = 0;
 #if PPC_BOARD && PPC_PAULA_HDMI && !PISTORM_BRIDGE
