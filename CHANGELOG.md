@@ -4,7 +4,7 @@ The most important changes of each release. The full notes, with what was tested
 
 ## Unreleased
 - Based on Emu68 v26.0 (was a snapshot between 1.1.0 beta.1 and 26.0, commit 61a61f7).
-- Tested on an Amiga 1200 (PAL build) with a Compute Module 4 with 1 GB: Workbench, SD card, RTG screen, wired network and PiBench. Not yet tested on hardware: the kernel for 2 GB and more with the 3D driver over Mesa, the Raspberry Pi 5 and Compute Module 5, USB devices and sound.
+- Tested on an Amiga 1200 (PAL build) with a Compute Module 4 with 1 GB: Workbench, SD card, RTG screen, wired network and PiBench. Not yet tested on hardware: the kernel for 2 GB and more, the Raspberry Pi 5 and Compute Module 5, and USB devices.
 - From Emu68 v26.0: the 68k JIT and boot code, PiStorm32-lite stealth mode, the newer allocator.
 - The PowerPC engine is the one of Emu68 v26.0, with chained translation units and its jump cache. The 603e system mode, the MMU and the Blizzard PPC board are layers on top of it (`include/emu68/ppc/system_mode.hpp`, `system_loop.hpp`, `src/PPC_MMU.cpp`, `src/PPC_Bridge.cpp`). It replaces AmiPi603's own shortcuts for the same purpose; the build options `PPC_FAST_INDIRECT`, `PPC_BRIDGE_LOOP_POLL` and `PPC_BRIDGE_INLINE` are gone.
 - The Raspberry Pi 5 code is the one of Emu68 v26.0: start, memory map, reset sequence, FPGA loading, interrupt routing, throttling and LED monitor. The board's own screen, monitor, fan, audio, USB and network parts are hooks in it or separate files.
@@ -12,7 +12,7 @@ The most important changes of each release. The full notes, with what was tested
 - Pi 4: the registers of the wired network controller moved to 0xf3800000. Emu68 v26.0 places other peripherals at the address used before.
 - PiBench on that Compute Module 4, against the same merge with AmiPi603's own PowerPC engine: calls spread over 64 code pages 6.6 times as fast, calls of 68k code 35 % faster, floating point about 10 % faster (one run each). Integer work and task switches were 6 % faster, which is within what a test can vary from run to run: reading 32 MiB in shuffled pages took 44.7 ns per access in one run and 40.5 ns in another with the same firmware (41.0 ns before). The other memory tests are within about 2 %.
 - New test of the PowerPC engine on QEMU, `tests/ppc-qemu/run.sh`: random instructions against qemu-ppc, and exceptions, address translation and the decrementer.
-- Raspberry Pi 4 and Compute Module 4 with 1 GB: the kernel with 512 MiB has the host of the 3D driver over Mesa too, in the memory between the board and the firmware. AmigaOS keeps its 512 MiB. Without room, or without the archive behind the ROM, the system starts without it as before. Not yet tested on hardware.
+- Raspberry Pi 4 and Compute Module 4 with 1 GB: the kernel with 512 MiB has the host of the 3D driver over Mesa too, in the memory between the board and the firmware. AmigaOS keeps its 512 MiB. Without room, or without the archive behind the ROM, the system starts without it as before. Tested on a Compute Module 4 with 1 GB: Quake II (port of 2008 with the data of the demo, 633 frames, one run each) 61.8 frames per second at 640x480 and 56.1 at 1024x768 with sound, 67.2 at 1024x768 without. It took at most 44 of the 80 MiB for the program and 43 of the 72 MiB for the GPU. Known: with sound on, the sound stutters in that game, also in its menu; the cause is not known yet.
 - Updating to a later Emu68 is described in [docs/BUILD.md](docs/BUILD.md#updating-emu68).
 
 ## 0.4.1
