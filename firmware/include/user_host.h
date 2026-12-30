@@ -37,6 +37,14 @@
 #define USER_HOST_AT ((uint64_t)BPPC_EXTRA_PA + BPPC_EXTRA_RAM)
 #define USER_ZONE_AT (USER_HOST_AT + ((uint64_t)USER_HOST_MB << 20))
 #define USER_HOST_ARCHIVE_AT (USER_ZONE_AT + ((uint64_t)USER_BO_MB << 20))
+#elif PPC_BOARD && !defined(BCM2712) && !PISTORM_BRIDGE
+/* The small layout of the Pi 4 (a Pi with 1 GB): the board has the Pi's memory from 0, its hole and the USB host's 2 MiB
+   follow (BPPC_HOLE_HOST and BPPC_USB_ARENA_PA in config.h), the firmware the end. Between the two: about 226 MiB with
+   512 MiB of board memory. aarch64/start.c compares it with what the Pi has and leaves the program out if it is less. */
+#define USER_HOST_AT ((uint64_t)BPPC_USB_ARENA_PA + 0x00200000ull)
+#define USER_ZONE_AT (USER_HOST_AT + ((uint64_t)USER_HOST_MB << 20))
+#define USER_HOST_ARCHIVE_AT (USER_ZONE_AT + ((uint64_t)USER_BO_MB << 20))
+#define USER_HOST_IN_FIRST_BLOCK 1
 #else
 #define USER_HOST_AT 0x08000000ull
 #define USER_ZONE_AT (USER_HOST_AT + ((uint64_t)USER_HOST_MB << 20))

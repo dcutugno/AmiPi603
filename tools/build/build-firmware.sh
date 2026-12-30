@@ -20,12 +20,19 @@ FLAGS="-DPPC_SO_PROPAGATION=1 -DPPC_SYSTEM_MODE=1 -DPPC_SYSTEM_PVR=0x00070101 -D
 FLAGS="$FLAGS -DPPC_FLAG_OPT=1 -DPPC_STREAM_UNROLL=1"
 # Memory of the Pi 4 kernel: PI4_MEMORY=1584 (default): 960 MiB of board memory from the Pi's first block and 624 MiB more
 # for the PPC from the second one, with the GL host as on the Pi 5 between the extra memory and the firmware. It needs a
-# Pi 4 or CM4 with 2 GB or more; the kernel with 512 MiB for a Pi with 1 GB goes into the same file behind it.
+# Pi 4 or CM4 with 2 GB or more; the kernel with 512 MiB for a Pi with 1 GB goes into the same file behind it, with the
+# GL host between the board memory and the firmware.
 # PI4_MEMORY=512: only that one, as in the releases up to 0.4.0. PI4_GL=0: without the GL host, PI4_GL=trace: with its trace.
 P4SMALL="-DBPPC_RAM_SIZE=0x20000000u"
 P4LARGE="-DBPPC_RAM_EXPERIMENT=1 -DBPPC_RAM_SIZE=0x3c000000u -DBPPC_EXTRA_RAM=0x27000000u -DBPPC_EXTRA_PA=0x40000000u -DBPPC_OS4_HEAPS=1"
-[ "${PI4_GL:-1}" != 0 ] && P4LARGE="$P4LARGE -DUSER_HOST_MB=80 -DUSER_BO_MB=72"
-[ "${PI4_GL:-1}" = trace ] && P4LARGE="$P4LARGE -DUSER_HOST_TRACE=1"
+if [ "${PI4_GL:-1}" != 0 ]; then
+  P4LARGE="$P4LARGE -DUSER_HOST_MB=80 -DUSER_BO_MB=72"
+  P4SMALL="$P4SMALL -DUSER_HOST_MB=80 -DUSER_BO_MB=72"
+fi
+if [ "${PI4_GL:-1}" = trace ]; then
+  P4LARGE="$P4LARGE -DUSER_HOST_TRACE=1"
+  P4SMALL="$P4SMALL -DUSER_HOST_TRACE=1"
+fi
 FLAGS="$FLAGS -DPPC_BRIDGE=1 -DPPC_BOARD=1 -DPPC_BRIDGE_WATCH=0 -DPPC_TLB_SPARSE_INVALIDATE=1"
 # The wired network and the remote console are served by the SD/USB core instead of the housekeeper core.
 FLAGS="$FLAGS -DPPC_NET_CORE1=1"

@@ -4,7 +4,7 @@
     asking for it by name get this one until the next restart, without anything being installed. A library of that
     name that is in memory already is taken off the system's list first (it stays in memory for the programs that
     have it open), so a new build can be tried without a restart. Prints which library answers to the name.
-    On a firmware without the GL host (a Pi 4 with 1 GB, an older firmware) nothing is loaded: the library that is installed
+    On a firmware without the GL host (an older firmware, or no archive of it on the card) nothing is loaded: the library that is installed
     under that name stays the one programs get. That is how the new library steps aside.
 */
 #include <exec/execbase.h>

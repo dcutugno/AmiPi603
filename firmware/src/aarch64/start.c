@@ -1069,8 +1069,8 @@ void boot(void *dtree)
     /* Initialize memory management for libdeflate */
     libdeflate_set_memory_allocator(my_malloc, my_free);
 
-#if PPC_BOARD && BPPC_RAM_EXPERIMENT && !defined(BCM2712)
-    /* The loader left the device tree where the larger board memory will be (the parsed tree points into it):
+#if PPC_BOARD && (BPPC_RAM_EXPERIMENT || USER_HOST) && !defined(BCM2712)
+    /* The loader left the device tree where the larger board memory or the user host will be (the parsed tree points into it):
        parse a copy in the emulator's own memory */
     {
         const uint32_t bytes = BE32(((uint32_t *)dtree)[1]);
@@ -1167,6 +1167,8 @@ void boot(void *dtree)
                 kprintf("[USER] payload at %p, %d bytes of ROM, archive of %d bytes\n", (void *)image_start, (int)initramfs_size, (int)archive_size);
                 if (archive_size && (image_end <= USER_HOST_AT || image_start + archive_at >= USER_HOST_END))
                     user_host_keep((void *)(0xffffff9000000000 + image_start + archive_at), archive_size);
+                else if (archive_size)
+                    kprintf("[USER] the loader left the archive where the program goes: no user host\n");
 #endif
             }
         }
@@ -1500,6 +1502,12 @@ void boot(void *dtree)
                 while (1) __asm__ volatile("wfe");
             }
 #endif
+#elif USER_HOST && USER_HOST_IN_FIRST_BLOCK
+            /* The user host's program, zone and archive between the board and the emulator. The system runs without it */
+            if (USER_HOST_AT < sys_memory[0].mb_Base || USER_HOST_END > sys_memory[0].mb_Base + sys_memory[0].mb_Size) {
+                kprintf("[USER] no room at %p-%p: no user host\n", (void *)USER_HOST_AT, (void *)(USER_HOST_END - 1));
+                user_host_keep(NULL, 0);
+            }
 #endif
         }
 #endif

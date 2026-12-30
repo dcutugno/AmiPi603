@@ -723,6 +723,10 @@ int user_host_run(const void *given, uintptr_t given_size, uintptr_t memory)
    'G', the last exit code, the number of runs, and bits: 0 a program is kept, 1 it runs, 2 it is asked for. */
 static struct { const void *image; uintptr_t size; uint64_t ring; volatile uint32_t go, runs, code, ring_guest; } held;
 
+#if USER_HOST_IN_FIRST_BLOCK
+_Static_assert(!(USER_HOST_AT & 0x1fffff) && USER_HOST_AT >= BPPC_RAM_SIZE, "the program is mapped in blocks of 2 MiB, behind the memory of the board");
+_Static_assert(USER_HOST_END <= 0x40000000ull, "the program, the zone and the archive end in the Pi's first block");
+#endif
 #if PPC_BOARD && BPPC_LOW_HOST
 _Static_assert(!BPPC_EXTRA_RAM || USER_HOST_END <= BPPC_EXTRA_PA, "the program and the archive end where the extra memory of the PPC starts");
 _Static_assert(USER_ZONE_AT + ZONE_SIZE <= 0x7f800000ull, "the zone ends where the Pi's second block does");

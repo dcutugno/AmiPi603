@@ -12,6 +12,7 @@ The most important changes of each release. The full notes, with what was tested
 - Pi 4: the registers of the wired network controller moved to 0xf3800000. Emu68 v26.0 places other peripherals at the address used before.
 - PiBench on that Compute Module 4, against the same merge with AmiPi603's own PowerPC engine: calls spread over 64 code pages 6.6 times as fast, calls of 68k code 35 % faster, floating point about 10 % faster (one run each). Integer work and task switches were 6 % faster, which is within what a test can vary from run to run: reading 32 MiB in shuffled pages took 44.7 ns per access in one run and 40.5 ns in another with the same firmware (41.0 ns before). The other memory tests are within about 2 %.
 - New test of the PowerPC engine on QEMU, `tests/ppc-qemu/run.sh`: random instructions against qemu-ppc, and exceptions, address translation and the decrementer.
+- Raspberry Pi 4 and Compute Module 4 with 1 GB: the kernel with 512 MiB has the host of the 3D driver over Mesa too, in the memory between the board and the firmware. AmigaOS keeps its 512 MiB. Without room, or without the archive behind the ROM, the system starts without it as before. Not yet tested on hardware.
 - Updating to a later Emu68 is described in [docs/BUILD.md](docs/BUILD.md#updating-emu68).
 
 ## 0.4.1
