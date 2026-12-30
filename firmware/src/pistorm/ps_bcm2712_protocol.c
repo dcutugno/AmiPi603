@@ -17,6 +17,7 @@
  *      `IPL[2:0]` + `KBRESET` (`GPIO26`) Housekeeper.
  */
 
+#include <emu68/jit_control.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -52,7 +53,6 @@ extern const void *__boards_start;
 extern struct ExpansionBoard **board;
 extern int board_idx;
 extern uint32_t overlay;
-extern uint32_t EPOCH;
 extern void bcm2712_reset_int_shadow(void);
 
 volatile int housekeeper_enabled = 0;
@@ -1275,7 +1275,9 @@ void bcm2712_handle_kbreset(struct M68KState *ctx) {
 
     /* Flush M68k JIT translation cache cleanly without reallocating TLSF pools */
     cache_invalidate_all(ICACHE);
-    EPOCH++;
+    /* Emu68 v26 chains translation units: drop the lookup cache and start a new epoch so no old link is followed */
+    { extern void LRU_InvalidateAll(void); LRU_InvalidateAll(); }
+    ctx->JIT_EPOCH = JIT_EPOCH_NEXT_UNITS(ctx->JIT_EPOCH);
     clear_entire_dcache();
     __asm__ volatile("ic ialluis\n\tdsb sy\n\tisb" ::: "memory");
 

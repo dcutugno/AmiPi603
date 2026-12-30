@@ -16,7 +16,7 @@
 #include "A64.h"
 #include "config.h"
 #include "support.h"
-#include "mmu.h"
+#include <emu68/aarch64/mmu.h>
 #include "tlsf.h"
 #include "devicetree.h"
 #include "M68k.h"
@@ -40,6 +40,7 @@
 #if defined(RASPI) && PPC_BOARD
 #include "../wifi/firmware_container.h"
 #endif
+#include "address_space.h"
 #ifdef PISTORM_ANY_MODEL
 #include "ps_protocol.h"
 #endif
@@ -153,7 +154,7 @@ __asm__("   .section .startup           \n"
 "2:                                 \n"
 
 "       adrp    x16, mmu_user_L1    \n" /* x16 - address of user's L1 map */
-"       mov     x9, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_UNCACHED|MMU_PAGE) "\n" /* initial setup: 1:1 uncached for first 4GB */
+"       mov     x9, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_UNCACHED|A64_MMU_BLOCK) "\n" /* initial setup: 1:1 uncached for first 4GB */
 "       mov     x10, #0x40000000    \n"
 "       str     x9, [x16, #0]       \n"
 "       add     x9, x9, x10         \n"
@@ -169,7 +170,7 @@ __asm__("   .section .startup           \n"
 "       orr     x9, x17, #3         \n" /* valid + page table */
 "       str     x9, [x16]           \n" /* Entry 0 of the L1 kernel map points to L2 map now */
 
-"       mov     x9, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_CACHED|MMU_PAGE) "\n"
+"       mov     x9, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_CACHED|A64_MMU_BLOCK) "\n"
 #ifdef BCM2712
 "       mov     x18, 16             \n" /* Map only 16GB DRAM cached so >=0x10_0000_0000 MMIO is never cached */
 #else
@@ -181,19 +182,19 @@ __asm__("   .section .startup           \n"
 "       sub     x18, x18, #1        \n"
 "       cbnz    x18, 1b             \n"
 #ifdef BCM2712
-"       ldr     x9, =(0x1000000000 | " xstr(MMU_ACCESS|MMU_ATTR_DEVICE|MMU_PAGE) ")\n"
+"       ldr     x9, =(0x1000000000 | " xstr(MMU_ACCESS|MMU_ATTR_DEVICE|A64_MMU_BLOCK) ")\n"
 "       str     x9, [x16, #128*8]   \n" /* 0xffffffa000000000 -> PA 0x10_0000_0000 (BCM2712 SoC 1GB) */
 "       add     x9, x9, x10         \n"
 "       str     x9, [x16, #129*8]   \n" /* 0xffffffa040000000 -> PA 0x10_4000_0000 (BCM2712 Mbox/AON 1GB) */
-"       ldr     x9, =(0x1F00000000 | " xstr(MMU_ACCESS|MMU_ATTR_DEVICE|MMU_PAGE) ")\n"
+"       ldr     x9, =(0x1F00000000 | " xstr(MMU_ACCESS|MMU_ATTR_DEVICE|A64_MMU_BLOCK) ")\n"
 "       str     x9, [x16, #188*8]   \n" /* 0xffffffaf00000000 -> PA 0x1F_0000_0000 (RP1 PCIe2 BARs 1GB) */
-"       mov     x9, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_UNCACHED|MMU_PAGE) "\n"
+"       mov     x9, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_UNCACHED|A64_MMU_BLOCK) "\n"
 "       str     x9, [x16, #192*8]   \n" /* 0xffffffb000000000 -> PA 0x00_0000_0000 (Uncached DMA/SWD 1GB) */
 #endif
 
 "       adrp    x16, _boot          \n" /* x16 - address of our kernel + offset */
 "       and     x16, x16, #~((1 << 21) - 1) \n" /* get the 2MB page */
-"       movk    x16, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_CACHED|MMU_PAGE) "\n" /* set page attributes */
+"       movk    x16, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_CACHED|A64_MMU_BLOCK) "\n" /* set page attributes */
 "       mov     x9, #" xstr(KERNEL_SYS_PAGES) "\n" /* Enable all pages used by the kernel */
 "1:     str     x16, [x17], #8      \n" /* Store pages in the L2 map */
 "       add     x16, x16, #0x200000 \n" /* Advance phys address by 2MB */
@@ -213,8 +214,7 @@ __asm__("   .section .startup           \n"
 "       ic      IALLU               \n" /* Invalidate entire instruction cache */
 "       isb     sy                  \n"
 
-                                        /* Attr0 - write-back cacheable RAM, Attr1 - device, Attr2 - non-cacheable, Attr3 - write-through */
-"       ldr     x10, =" xstr(MMU_ATTR_ENTRIES) "\n"
+"       ldr     x10, =" xstr(A64_MMU_MAIR_EL1) "\n"
 "       msr     MAIR_EL1, x10       \n" /* Set memory attributes */
 
 "       ldr     x10, =0x2b5193519   \n" /* Upper and lower enabled, both 39bit in size, 40bit IPS (1TB PA) */
@@ -464,7 +464,7 @@ __asm__(
 "       tlbi    VMALLE1             \n"
 "       dsb     sy                  \n"
 "       isb     sy                  \n"
-"       ldr     x10, =" xstr(MMU_ATTR_ENTRIES) "\n"
+"       ldr     x10, =" xstr(A64_MMU_MAIR_EL1) "\n"
 "       msr     MAIR_EL1, x10       \n"
 "       ldr     x10, =0x2b5193519   \n" /* 40-bit IPS (1TB PA) */
 "       msr     TCR_EL1, x10        \n"
@@ -535,9 +535,7 @@ __asm__(
 "       b.eq    _sec_leave_EL2      \n" /* In case of EL2 or EL3 switch back to EL1 */
 "       b.gt    _sec_leave_EL3      \n"
 "_sec_continue_boot:                \n"
-
-"       adrp    x9, temp_stack      \n" /* Set up stack */
-"       add     x9, x9, #:lo12:temp_stack\n"
+"       ldr     x9, =temp_stack     \n" /* Set up stack */
 "       ldr     x9, [x9]            \n"
 "       mov     sp, x9              \n"
 
@@ -549,6 +547,7 @@ __asm__(
 "       mrs     x10, SCTLR_EL3      \n" /* If necessary, set endianess of EL3 before fetching any data */
 "       orr     x10, x10, #(1 << 25)\n"
 "       msr     SCTLR_EL3, x10      \n"
+"       isb     sy                  \n" /* The new endianess is only guaranteed after a context sync: before any literal load */
 #endif
 "       adr     x10, _sec_leave_EL2 \n" /* Fallback to continue_boot in EL2 here below */
 "       msr     ELR_EL3, x10        \n"
@@ -561,9 +560,11 @@ __asm__(
 "       mrs     x10, SCTLR_EL2      \n" /* If necessary, set endianess of EL2 before fetching any data */
 "       orr     x10, x10, #(1 << 25)\n"
 "       msr     SCTLR_EL2, x10      \n"
+"       isb     sy                  \n" /* The new endianess is only guaranteed after a context sync: before any literal load */
 "       mrs     x10, SCTLR_EL1      \n" /* If necessary, set endianess of EL1 and EL0 before fetching any data */
 "       orr     x10, x10, #(1 << 25) | (1 << 24)\n"
 "       msr     SCTLR_EL1, x10      \n"
+"       isb     sy                  \n"
 #endif
 "       mrs     x10, MDCR_EL2       \n" /* Enable event counters */
 "       orr     x10, x10, #0x80     \n"
@@ -573,29 +574,31 @@ __asm__(
 CORTEX_A72_CONTROL("")
 "       mov     x10, #0x80000000    \n" /* EL1 is AArch64 */
 "       msr     HCR_EL2, x10        \n"
-"       ldr     x10, =_sec_continue_boot  \n" /* Fallback to continue_boot in EL1 */
+"       ldr     x10, =_sec_continue_boot \n" /* Continue in EL1 at the virtual address, no 1:1 map needed */
 "       msr     ELR_EL2, x10        \n"
 "       ldr     w10, =0x000003c5    \n"
 "       msr     SPSR_EL2, x10       \n"
 
-"       mov     x10, #0x00300000    \n" /* Enable signle and double VFP coprocessors in EL1 and EL0 */
+/* Prepare EL1 completely while still in EL2, so that eret enters EL1 with the MMU already on */
+
+"       mov     x10, #0x00300000    \n" /* Enable single and double VFP coprocessors in EL1 and EL0 */
 "       msr     CPACR_EL1, x10      \n"
-                                        /* Attr0 - write-back cacheable RAM, Attr1 - device, Attr2 - non-cacheable */
-"       ldr     x10, =" xstr(MMU_ATTR_ENTRIES) "\n"
+"       ldr     x10, =" xstr(A64_MMU_MAIR_EL1) "\n"
 "       msr     MAIR_EL1, x10       \n" /* Set memory attributes */
-
-"       ldr     x10, =0x1b5193519    \n" /* Upper and lower enabled, both 39bit in size, 36bit IPS */
+"       ldr     x10, =0x2b5193519   \n" /* Upper and lower enabled, both 39bit in size, 40bit IPS (1TB PA) */
 "       msr     TCR_EL1, x10        \n"
-
 "       adrp    x10, mmu_user_L1    \n" /* Load table pointers for low and high memory regions */
 "       msr     TTBR0_EL1, x10      \n"
 "       adrp    x10, mmu_kernel_L1  \n"
 "       msr     TTBR1_EL1, x10      \n"
-
+"       isb     sy                  \n"
+"       ic      IALLU               \n"
+"       tlbi    VMALLE1             \n"
+"       dsb     sy                  \n"
+"       isb     sy                  \n"
 "       mrs     x10, SCTLR_EL1      \n"
 "       orr     x10, x10, #1        \n"
 "       msr     SCTLR_EL1, x10      \n"
-
 "       eret                        \n"
 "       .ltorg                      \n"
 );
@@ -645,6 +648,7 @@ void secondary_boot(void)
             if (dt_find_property(e, "async-log"))
             {
                 async_log = 1;
+                asm volatile("dsb ishst");
             }
         }
     }
@@ -653,6 +657,19 @@ void secondary_boot(void)
         extern void InitPPC();
         InitPPC();
     }
+
+#if defined(PISTORM_CLASSIC) && PISTORM_WRITE_BUFFER
+    /*
+        Write buffer core: core 3 without the PPC, otherwise core 1 if the async log
+        does not use it. With neither free, the write buffer stays off and all writes
+        go directly to the bus. wb_init() allocates from the shared heap, so it runs
+        while boot_lock is held.
+    */
+    int wb_core = (cpu_id == 3 && !globals.ppc_enable) ||
+                  (cpu_id == 1 && globals.ppc_enable && !async_log);
+    if (wb_core)
+        wb_init();
+#endif
 
     __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
 
@@ -681,13 +698,20 @@ void secondary_boot(void)
 #endif
         }
 #endif
-        if (async_log)
+        kprintf("[BOOT] Starting async logger on CPU%d\n", cpu_id);
+        if (async_log) {
             serial_writer();
+        }
     }
     else if (cpu_id == 2)
     {
         ps_housekeeper();
     }
+
+#if defined(PISTORM_CLASSIC) && PISTORM_WRITE_BUFFER
+    if (wb_core)
+        wb_task();
+#endif
 #else
     (void)async_log;
 #endif
@@ -865,6 +889,32 @@ void make_emu68_node()
         }
     }
 
+
+    /* Create vc4-mem property if it doesn't exist */
+    if (!dt_find_property(e, "pcie-window-size"))
+    {
+        uint32_t sz = 0x04000000;
+        dt_add_property(e, "pcie-window-size", &sz, sizeof(sz));
+    }
+    else
+    {
+        /* vc4-mem property exists, user passed the requested size in megabytes */
+        uint32_t *sz = (uint32_t*)dt_find_property(e, "pcie-window-size")->op_value;
+        
+        /* If user-specified size is below 1024, it is in megabytes */
+        if (*sz <= 1024) {
+            *sz = *sz << 20;
+        }
+
+        /* If user-specified size is lower than 64MB, make it 64MB now */
+        if (*sz < 0x04000000) {
+            *sz = 0x04000000;
+        }
+
+        /* Round up the size to 2MB page size boundary */
+        *sz = (*sz + 0x001FFFFF) & ~0x001FFFFF;
+    }
+
     /*
         Check if /emu68/cma node exists. If this is the case, MMU setup will assign 
         uncached memory for it. For now make sure the second 32 bit word of "reg"
@@ -897,8 +947,8 @@ void make_emu68_node()
     globals.fpu_disable = !!dt_find_property(e, "disable-fpu");
     globals.fast_page_zero = !!dt_find_property(e, "fast-page-zero");
 
-    bool is_bcm2711 = !!dt_find_node("/scb");
-    bool is_bcm2712 = !!dt_find_node("/axi");
+    const bool is_bcm2711 = dt_is_compatible(dt_find_node(NULL), "brcm,bcm2711");
+    const bool is_bcm2712 = dt_is_compatible(dt_find_node(NULL), "brcm,bcm2712");
 
     /* If /emu68/brcm-emmc does not exist yet (was not loaded from overlay) create it now with sane defaults */
     if ((e = dt_find_node("/emu68/brcm-emmc")) == NULL)
@@ -1056,6 +1106,8 @@ void make_emu68_defaults_node()
 
 void boot(void *dtree)
 {
+    extern uint32_t powerpc_rom_size;
+    extern uint32_t powerpc_stack_size;
     uintptr_t kernel_top_virt = ((uintptr_t)boot + (KERNEL_SYS_PAGES << 21)) & ~((1 << 21)-1);
     uintptr_t pool_size = kernel_top_virt - (uintptr_t)&__bootstrap_end;
     uint64_t tmp;
@@ -1089,6 +1141,9 @@ void boot(void *dtree)
 #endif
 
     globals.debug_port_addr = 0xdeadbeef;
+    globals.putmsg_port_addr = 0xbfff04;
+
+    addressSpaceInit();
 
     /* Initialize tlsf */
     tlsf = tlsf_init_with_memory(&__bootstrap_end, pool_size);
@@ -1116,6 +1171,31 @@ void boot(void *dtree)
 
     /* Build and fix /emu68/defaults node in device tree */
     make_emu68_defaults_node();
+
+    const bool powerpc_enabled = !!dt_find_property(dt_find_node("/emu68"), "enable-ppc");
+
+    /* If PowerPC is enabled, make sure the area for PPC is pre-allocated */
+    if (powerpc_enabled) {
+        addressSpaceAllocFixed(0xfff00000 - powerpc_stack_size, powerpc_stack_size, "PowerPC Stack");
+        addressSpaceAllocFixed(0xfff00000, powerpc_rom_size, "PowerPC Kernel");
+    }
+
+    addressSpaceAllocFixed(0xdeadbeef, 4, "Debug port");
+
+    /* 
+        On PiStorm targets (Amiga) pre-alloc holes for Zorro3 space, probably need the same for 
+        non-pistorm FPGA targets
+    */
+#ifdef PISTORM_ANY_MODEL
+    addressSpaceAllocFixed(0xff000000, 65536, "Zorro3 Config");
+
+    if (powerpc_enabled) {    
+        addressSpaceAllocFixed(0xff010000, 0xfff00000 - powerpc_stack_size - 0xff010000, "Reserved");
+        addressSpaceAllocFixed(0xfff00000 + powerpc_rom_size, 0x100000000ULL - 0xfff00000 - powerpc_rom_size, "Reserved");
+    } else {
+        addressSpaceAllocFixed(0xff010000, 0x100000000ULL - 0xff010000, "Reserved");
+    }
+#endif
 
     /*
         At this place we have local memory manager but no MMU set up yet. 
@@ -1415,7 +1495,7 @@ void boot(void *dtree)
     /* Setup debug console on serial port */
     setup_serial();
 
-    kprintf("\033[2J[BOOT] Booting %s\n", bootstrapName);
+    kprintf("\033[2J\n[BOOT] Booting %s\n", bootstrapName);
     p = dt_find_property(dt_find_node("/"), "model");
     if (p) {
         kprintf("[BOOT] Machine: %s\n", p->op_value);
@@ -1496,8 +1576,13 @@ void boot(void *dtree)
                     sys_memory[block].mb_Base + sys_memory[block].mb_Size - 1, 
                     sys_memory[block].mb_Size >> 20);
             
+            /* 
+                Get the first allocated address in top 2G address space, subtract 2MB + 1 byte, 
+                then round to 2MB boundary - this way we create a memory hole, just in case... 
+            */
+            const uint32_t top_limit = (addressSpaceLowestAllocated() - 0x00200000 - 1) & 0xffe00000;
             
-            if (sys_memory[block].mb_Base < 0xf2000000)
+            if (sys_memory[block].mb_Base < top_limit)
             {
                 uint64_t size = sys_memory[block].mb_Size;
 
@@ -1510,9 +1595,9 @@ void boot(void *dtree)
                 }
                 else
                 {
-                    if (sys_memory[block].mb_Base + size > 0xf2000000)
+                    if (sys_memory[block].mb_Base + size > top_limit)
                     {
-                        size = 0xf2000000 - sys_memory[block].mb_Base;
+                        size = top_limit - sys_memory[block].mb_Base;
                     }
                 }
 
@@ -1609,6 +1694,7 @@ void boot(void *dtree)
         }
 
         dt_add_property(e, "debug-port", &globals.debug_port_addr, 4);
+        dt_add_property(e, "putmsg-addr", &globals.putmsg_port_addr, 4);
 
 #ifdef BCM2712
         /* Map real BCM2712 SDHCI hardware (host @ +0x000, cfg @ +0x400) directly into 32-bit M68k space */
@@ -2670,6 +2756,10 @@ extern volatile unsigned char bus_lock;
 struct M68KState *__m68k_state;
 void MainLoop();
 
+#if EMU68_HOUSEKEEPER_STATS
+volatile uint64_t* m68k_counter_addr;
+#endif
+
 void M68K_StartEmu(void *addr, void *fdt)
 {
     //void (*arm_code)();
@@ -2679,17 +2769,19 @@ void M68K_StartEmu(void *addr, void *fdt)
     uint32_t m68k_pc;
     uint64_t cnt1 = 0, cnt2 = 0;
 
+#if EMU68_HOUSEKEEPER_STATS
+    m68k_counter_addr = &__m68k.IDLE_TIME;
+#endif
+
     cache_setup();
 
     M68K_InitializeCache();
 
+    addressSpaceDump();
+
     bzero(&__m68k, sizeof(__m68k));
     //bzero((void *)4, 1020);
 
-    extern uint32_t EPOCH;
-
-    EPOCH = 0;
-    
     __m68k_state = &__m68k;
 
     //*(uint32_t*)4 = 0;
@@ -2770,6 +2862,10 @@ void M68K_StartEmu(void *addr, void *fdt)
 
     if (dt_find_property(dt_find_node("/emu68/diag"), "enable-disassemble")) {
         globals.disasm = true;
+    }
+
+    if (dt_find_property(dt_find_node("/emu68/diag"), "debug-not-implemented")) {
+        globals.debug_not_implemented = true;
     }
 
 
@@ -2882,3 +2978,49 @@ __asm__ volatile(
     kprintf("[JIT] Number of m68k instructions executed (rough): %lld\n", __m68k.INSN_COUNT);
     kprintf("[JIT] Number of ARM cpu cycles consumed: %lld\n", cnt2 - cnt1);
 }
+
+#if EMU68_HOUSEKEEPER_STATS
+static int busy_permille(uint64_t idle, uint64_t period)
+{
+    if (idle > period)
+        idle = period;
+
+    return 1000 - (int)(idle * 1000 / period);
+}
+
+void CheckStats()
+{
+    extern volatile uint64_t *ppc_counter_addr;
+    extern volatile uint64_t *m68k_counter_addr;
+    static uint64_t t0, ppc_idle0, m68k_idle0;
+    static int have_baseline;
+    uint64_t t1, frq;
+
+    if (!ppc_counter_addr || !m68k_counter_addr) {
+        have_baseline = 0;
+        return;
+    }
+
+    asm volatile("mrs %0, CNTFRQ_EL0":"=r"(frq));
+    asm volatile("mrs %0, CNTPCT_EL0":"=r"(t1));
+
+    if (have_baseline && t1 - t0 < frq)
+        return;
+
+    uint64_t ppc_idle1 = *ppc_counter_addr;
+    uint64_t m68k_idle1 = *m68k_counter_addr;
+
+    if (have_baseline) {
+        int m68k = busy_permille(m68k_idle1 - m68k_idle0, t1 - t0);
+        int ppc = busy_permille(ppc_idle1 - ppc_idle0, t1 - t0);
+
+        kprintf("[HKEEP] M68k busy: %3d.%d, PPC busy: %3d.%d\n",
+            m68k / 10, m68k % 10, ppc / 10, ppc % 10);
+    }
+
+    ppc_idle0 = ppc_idle1;
+    m68k_idle0 = m68k_idle1;
+    t0 = t1;
+    have_baseline = 1;
+}
+#endif

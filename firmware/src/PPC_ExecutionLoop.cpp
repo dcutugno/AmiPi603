@@ -1246,3 +1246,9 @@ extern "C" void PPCReportInterrupt(int interrupt)
             break;
     }
 }
+
+/* Read by start.c when it reserves the address space below the PPC ROM */
+extern "C" {
+    uint32_t powerpc_stack_size = 65536;          /* ppc_tmp_stack of the !PPC_SYSTEM_MODE build */
+    uint32_t powerpc_rom_size = 0x80000;          /* the 512 KiB window of the board flash at 0xfff00000 */
+}

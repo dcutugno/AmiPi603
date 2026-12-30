@@ -73,4 +73,4 @@ Optional reference checks accept `MESA_SOURCE` pointing to the `src` directory o
 
 ## Inherited inputs and hardware acceptance
 
-The AROS files, WarpOS header and PiStorm FPGA images are included byte for byte from Emu68 61a61f7. See NOTICE and [PROVENANCE.md](PROVENANCE.md). No Pi boot or Cypress payloads are added to the release artifact directory. Follow [FIRMWARE.md](FIRMWARE.md) for the network-boot container check before declaring the new loader hardware-validated.
+The AROS files, WarpOS header and PiStorm FPGA images are included byte for byte from Emu68 61a61f7 (tlsf.c from v26.0). See NOTICE and [PROVENANCE.md](PROVENANCE.md). No Pi boot or Cypress payloads are added to the release artifact directory. Follow [FIRMWARE.md](FIRMWARE.md) for the network-boot container check before declaring the new loader hardware-validated.

@@ -450,11 +450,11 @@ int mtspr(PPCTranslatorContext *tc, uint32_t opcode)
                 tc->emit(str_offset(ctx, reg_rs, __builtin_offsetof(PPCState, SPRG[7])));
                 break;
             case 920:   /* JIT_CONTROL */
-                kprintf("[PPC] JIT_CONTROL written to, need update\n");
+                //kprintf("[PPC] JIT_CONTROL written to, need update\n");
                 tc->emit(str_offset(ctx, reg_rs, __builtin_offsetof(PPCState, JIT_CONTROL)));
                 break;
             case 921:   /* JIT_CONTROL_2 */
-                kprintf("[PPC] JIT_CONTROL2 written to, need update\n");
+                //kprintf("[PPC] JIT_CONTROL2 written to, need update\n");
                 tmp2 = GPR::allocate();
                 tc->emit({
                     /* Test if topmost bit was set, if not, skip causing m68k interrupt */
@@ -462,7 +462,7 @@ int mtspr(PPCTranslatorContext *tc, uint32_t opcode)
                         ldr64_offset(ctx, tmp, __builtin_offsetof(PPCState, M68K_FLAG)),
                         mov_immed_u16(tmp2, 255, 0),
                         strb_offset(tmp, tmp2, 0),
-                        dmb_ish(),
+                        dsb_ishst(),
                         sev(),
                     and_immed(tmp, reg_rs, 31, 0),
                     str_offset(ctx, tmp, __builtin_offsetof(PPCState, JIT_CONTROL2))
@@ -923,7 +923,7 @@ int wait(PPCTranslatorContext *tc, uint32_t opcode)
             tc->emit({
                 add64_immed(base, ctx, __builtin_offsetof(PPCState, INT64)),
                 ldxr64(base, tmp),
-                cbnz(tmp, 3),
+                cbnz_64(tmp, 3),
                 wfe(),
                 b(-3)
             });

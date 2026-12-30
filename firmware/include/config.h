@@ -363,6 +363,13 @@
 #define USER_HOST_TRACE         0
 #endif
 #define USER_HOST               (USER_HOST_MB > 0)
+/* Set 0 to let every exit of PPC translation unit return to the main loop instead of chaining it with the next unit */
+#ifndef EMU68_PPC_CHAINING
+#define EMU68_PPC_CHAINING      1
+#endif
+
+/* Number of entries in the cache of PPC jump targets (blr, bctr), as power of two. 16 bytes per entry */
+#define EMU68_PPC_JUMP_CACHE_BITS   11
 
 #define EMU68_USE_LRU           1
 #define EMU68_LRU_WAY_COUNT     4
@@ -413,16 +420,17 @@
 #define VERSION_STRING_DATE ""
 #endif
 
-/* 2 MB pages of the emulator itself: image plus heap. The V3D backend keeps a 32 MB arena and a 4 MB page table on the heap. */
-#if PPC_BOARD /* both 3D backends: the software one needs depth, stencil and texture pools as well */
+#if PPC_BOARD /* AmiPi603: the 3D backends need depth, stencil and texture pools */
 #define KERNEL_SYS_PAGES        40
 #else
-#define KERNEL_SYS_PAGES        16
+#define KERNEL_SYS_PAGES        24
 #endif
 #define KERNEL_JIT_PAGES        32
 #define KERNEL_RSRVD_PAGES      (KERNEL_SYS_PAGES)
 
 #define EMU68_LOG_FETCHES       0
 #define EMU68_LOG_USES          0
+
+#define EMU68_HOUSEKEEPER_STATS 0
 
 #endif /* _CONFIG_H */
